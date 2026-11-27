@@ -13,3 +13,12 @@ teller.db
 .claude/
 
 STATS.md
+
+# /brag launch videos and their work files, and screen recordings (RECORD_VIDEO_DIR)
+brag-output*/
+*.mp4
+*.webm
+*.mov
+
+# the failed-request queue (runtime data with member ids)
+queue/

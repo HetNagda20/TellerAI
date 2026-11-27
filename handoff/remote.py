@@ -1,14 +1,13 @@
 """A remote-debugging port for a run's browser, so a person who cannot see the window (a headless run, or
 someone at another machine) can still open the live page in Chrome DevTools, look at it and operate it.
 
-Scope, stated plainly: the port is reachable only from THIS computer. Reaching it from another machine needs an
+Opt-in: set REMOTE_DEBUGGING=on. Scope, stated plainly: the port is reachable only from THIS computer. Reaching it from another machine needs an
 SSH tunnel to the port (`ssh -L PORT:127.0.0.1:PORT host`), which the operator sets up; this module does not build
 or open one. Anyone who can reach the port controls the browser, which is why it is loopback-only.
 """
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 import socket
@@ -19,8 +18,9 @@ logger = logging.getLogger(__name__)
 
 
 def remote_debugging_enabled() -> bool:
-    """On by default. REMOTE_DEBUGGING=off keeps the browser closed to everything but Playwright."""
-    return os.environ.get("REMOTE_DEBUGGING", "on").strip().lower() not in ("0", "off", "false", "no")
+    """Off unless REMOTE_DEBUGGING=on. The port has no authentication: while a run is alive, any process on this
+    machine that can reach it controls the browser, including its signed-in session."""
+    return os.environ.get("REMOTE_DEBUGGING", "off").strip().lower() in ("1", "on", "true", "yes")
 
 
 def free_loopback_port() -> int:

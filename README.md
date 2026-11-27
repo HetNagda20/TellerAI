@@ -1,8 +1,9 @@
 # Teller AI - Computer-Use Automation System
 
 A goal goes in. An LLM drives a real browser to complete it once. The run is saved as a typed, versioned
-capability artifact. That artifact then replays deterministically, with no model in the loop, and reports a
-success, a business outcome, or a debuggable failure. A human can take over the live session during discovery.
+capability artifact. That artifact then replays with no model in the loop (the same recorded steps, in order,
+with ranked locators and bounded waits; the app's own timing still varies), and reports a success, a business
+outcome, or a debuggable failure. A human can take over the live session during discovery.
 
 > The model discovers. The artifact becomes the reusable capability. Deterministic replay executes it.
 
@@ -22,7 +23,10 @@ The design write-up is [REPORT.md](REPORT.md). Recorded runs are indexed in [evi
 | `mock_app/` | The target: a legacy-style credit-union console (FastAPI, in-memory data, table layout, no test IDs, an iframe, error pages, injectable 503s, expiring sessions). |
 | `artifacts/` | Five saved capabilities, all `draft`: `fetch-account-balance`, `transfer-funds`, `open-member-subaccount`, `create-auto-loan-for`, `update-member-address`. |
 | `evidence/` | Logs and screenshots from real discovery and replay runs. |
-| `scripts/` | Live demos: `demo_commit_recovery.py` (ambiguous-commit recovery), `demo_session_expiry.py` (replay signs back in after the session expires), `demo_human_takeover.py` (you are the human in the loop, headed or `--headless`), and `demo_replay_escalation.py` (a replay asks you for help). |
+| `demo_app/` | The hosted replay-only demo: the mock bank at `/` and a runner page at `/demo` in one process. One run at a time, a per-visitor limit, test hooks closed to outsiders. No model or API key. |
+| `docs/` | The GitHub Pages showcase site (`index.html`). |
+| `Dockerfile`, `docker-compose.yml`, `.github/workflows/` | The container for the hosted demo, tests on every push, and a manual deploy to Cloud Run. |
+| `scripts/` | Live demos: `demo_commit_recovery.py` (ambiguous-commit recovery), `demo_session_expiry.py` (replay signs back in after the session expires), `demo_human_takeover.py` (you are the human in the loop, headed or `--headless`), `demo_replay_escalation.py` (a replay asks you for help), and `demo_failed_queue.py` (you end a stuck replay, it is queued, then retried once from the queue). |
 | `tests/` | The test suite. |
 
 ## Setup
@@ -32,7 +36,7 @@ Developed and tested on Python 3.13 (macOS).
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -r requirements.txt
+pip install -r requirements-dev.txt   # runtime (requirements.txt) plus pytest and ruff
 python -m playwright install chromium
 cp .env.example .env   # then put your ANTHROPIC_API_KEY in .env
 ```
@@ -42,10 +46,16 @@ cp .env.example .env   # then put your ANTHROPIC_API_KEY in .env
 | `ANTHROPIC_API_KEY` in `.env` (git-ignored) | discovery: `run`, and `task` when it falls back to discovery | none |
 | `ANTHROPIC_MODEL` | the discovery model | `claude-sonnet-5` |
 | [Ollama](https://ollama.com) with `ollama pull llama3.1:8b` | only the plain-English router (`task`) | `OLLAMA_URL=http://localhost:11434`, `ROUTER_MODEL=llama3.1:8b` |
-| `config/allowlist.json` | both phases: allowed hosts, path prefixes, action types | `127.0.0.1` and `localhost` |
+| `config/allowlist.json` | both phases: allowed origins (scheme, host and port), path prefixes, action types | `http://127.0.0.1:8000`, `http://localhost:8000`, all paths |
 | `CONSOLE_USERNAME`, `CONSOLE_PASSWORD` | replay signing back in if the app's session expires (the mock bank's demo login is in `.env.example`) | none |
 | `DEMO_SLOW_MO_MS` | pace of the demo scripts in `scripts/` | `800` (commit recovery), `700` (session expiry), `600` (takeover and replay escalation) |
-| `REMOTE_DEBUGGING` | set to `off` to keep the browser's loopback debugging port closed | on |
+| `REMOTE_DEBUGGING` | set to `on` to open a loopback DevTools port, so a person can reach a headless run's page. The port has no authentication | off |
+| `RECORD_VIDEO_DIR` | record every replay or discovery page to a `.webm` in this folder (unredacted, whatever the page shows) | off |
+| `FAILED_QUEUE_PATH` | where the failed-request queue is kept | `queue/failed_requests.json` (git-ignored) |
+| `TRUSTED_PROXY_HOPS` | hosted demo only: how many proxies append to `X-Forwarded-For` (the deploy workflow sets 1 for Cloud Run) | 0 (the header is ignored) |
+
+`requirements.txt` pins the direct runtime dependencies to the versions the tests last ran with; their own
+dependencies are not locked.
 
 Ollama is optional. The core path (discover, save, replay) never uses it, and a saved capability can be run by
 name with `capabilities` and `invoke` with no model at all.
@@ -117,13 +127,13 @@ next to what it wrote, and replay checks that trail. A draft artifact shows the 
 # the write registered but the confirmation never appeared: recovered from the run ID, NOT retried
 python scripts/demo_commit_recovery.py 1
 
-# a failure before anything was written: verified not registered, so the whole transaction is retried once
+# a failure before anything was written: not found, and the mock app's check is declared authoritative, so the whole transaction is retried once
 python scripts/demo_commit_recovery.py 2
 ```
 
 **8. A session that expires mid-run.** The app throws the browser onto a sign-in page. Replay signs back in from
-`CONSOLE_USERNAME` and `CONSOLE_PASSWORD` and still moves the money exactly once, even when the expiry lands on the
-confirm click or just after the write:
+`CONSOLE_USERNAME` and `CONSOLE_PASSWORD`. In each of these three cases the test suite checks that the ledger ends
+with one transfer, including an expiry on the confirm click and one just after the write:
 
 ```bash
 python scripts/demo_session_expiry.py 1   # before the confirm click
@@ -160,6 +170,30 @@ stops, you click Continue in the window and Resume on the banner, and it retries
 python scripts/demo_replay_escalation.py
 ```
 
+## The failed-request queue
+
+A request that ends in a `hard_failure` (from `replay`, `invoke` or `task`), or a discovery that does not succeed
+(`run`, `task`), is kept in `queue/failed_requests.json` until a person deals with it. A business outcome such as
+"member not found" is an answer, not a failure, and is not queued. Nothing is retried automatically.
+
+```bash
+python cli.py queue list                      # open entries: pending and verified; --status all for everything
+python cli.py queue show <id>                 # inputs (redacted by field name), the failure, what the page showed, evidence, history
+python cli.py queue verify <id> --note "checked the ledger" [--did-not-commit]
+python cli.py queue retry <id> [--param name=value]   # once, with the stored inputs
+python cli.py queue resolve <id> --note "fixed by hand"
+python cli.py queue dismiss <id> --note "not needed"  # keeps the record
+python cli.py queue remove <id>               # deletes the entry and its history
+```
+
+A retry is refused while the failed attempt may already have taken effect (a risky step was reached, the failing
+click was already sent, or every step ran and only a checkpoint failed), until a person runs `verify --did-not-commit`.
+A value that was redacted when queued must be passed again with `--param`. A successful retry resolves the entry; a
+new hard failure replaces the failure details and needs checking again. Limits: one writer at a time (the CLI); the
+hosted demo does not use the queue; "may have taken effect: false" is only as good as the steps' risk labels;
+discovery entries can be inspected and closed but are re-run with `cli.py task`, not `queue retry`.
+Tests: `tests/test_failed_queue.py`.
+
 ## Tests and running without live services
 
 - Replay needs only the mock bank (step 1): no API key, no model.
@@ -169,9 +203,57 @@ python scripts/demo_replay_escalation.py
 
 ```bash
 python -m pytest tests -q
+ruff check .
 ```
 
-The last run here: **50 passed in 118 s**, with Ollama and `llama3.1:8b` present, so the live router test ran.
+The last run here (2026-11-26, Python 3.13, Playwright 1.63, macOS): **79 collected, 78 passed, 1 skipped, 0 failed**
+in about 115 s. The skipped test is the live router test; Ollama was not
+running. CI runs the same command on Ubuntu without Ollama.
+
+## Hosted demo (replay only)
+
+`demo_app/` serves the mock bank at `/` and a runner page at `/demo`, in one process on port 8000. Port 8000 is
+required: the saved capabilities were recorded against `http://127.0.0.1:8000`. A visitor picks a capability, edits
+its inputs, optionally picks something that goes wrong (a slow bank, a session that expires on the confirm click, a
+bank error before or after the write), and watches replay run in a headless browser, live, in a panel on the right (Chromium's own
+screencast, streamed as motion JPEG; click it to enlarge). A Speed option runs it "Watchable" (slow motion, about 19 s for a transfer) or "Fast". The page also shows the log, the
+steps with the locator each one used, the outcome, and the final screenshot.
+
+**Ask in plain English.** A second tab on the page sends a sentence to the same router the CLI uses (`router/`): a local
+Llama proposes a capability and arguments, the deterministic validator decides. It only fills in the form; a person
+still presses Run, and Run stays disabled while the router is thinking. A request nothing matches is reported as needing
+discovery, which the page does not run. This tab needs Ollama with `llama3.1:8b` reachable at `OLLAMA_URL`, so it works when you run the demo on your own
+machine. On a deployment without Ollama (the Cloud Run one) the tab says so and its button is disabled; hosting a Llama
+would need a GPU or a large instance. Latency is 5 to 15 s, more on the first request while the model loads.
+
+What it does not do: discovery needs a model API key, and human handoff needs a debugging port that must not be
+public, so neither is hosted. Runs use an approved copy of the artifact, so the irreversible step runs unattended
+and is listed in the result. By default the bank's data is reset before every run, so results repeat and balances never run out; untick "Fresh bank data each run" to let runs pile up in the bank (confirmation numbers then count up), or use "Reset the bank now". After each run the page links to the bank pages it changed. Only one run happens at a time, each visitor
+gets 8 runs per 10 minutes (a visitor is the connection's address, or the address the trusted proxy appended to
+`X-Forwarded-For`, see `TRUSTED_PROXY_HOPS`), and the bank's `/__test__` fault hooks answer 404 to anyone who is not on the same machine.
+
+```bash
+docker compose up --build        # then open http://localhost:8000/demo
+```
+
+Without Docker, `uvicorn demo_app.server:app --port 8000` does the same (stop any other server on port 8000 first).
+
+**Deploy to Google Cloud Run** (`.github/workflows/deploy.yml`, run by hand from the Actions tab). One-time setup, in
+your own Google Cloud project: enable Cloud Run and Artifact Registry, create a Docker repository named `tellerai`,
+create a deploy service account, set up Workload Identity Federation for this GitHub repository, and set four
+repository variables: `GCP_PROJECT_ID`, `GCP_REGION`, `GCP_WIF_PROVIDER`, `GCP_SERVICE_ACCOUNT` (plus `HOME_URL`, below). The workflow deploys with
+`--port=8000 --memory=2Gi --max-instances=1 --min-instances=0`. One instance keeps the in-memory bank and the one-run
+lock correct, and zero minimum instances keeps an idle demo free apart from a cold start of a few seconds. Set a
+billing budget alert before the first deploy. A custom domain such as `demo.<your domain>` is a Cloud Run domain
+mapping plus one CNAME record.
+
+**Home page and demo, one site.** The demo server serves the Teller AI home page (`docs/index.html`) at `/` and the demo
+at `/demo`, so the "Live demo" buttons and the demo's Home link work with no setup, locally and on Cloud Run. The mock
+bank is still at `/` for replay's own browser (it is told apart by the `X-Automation-Source` header it sends), and a
+person can open it at `/?bank=1`. The same `docs/index.html` also works as a plain static page on GitHub Pages (source:
+the `main` branch, `/docs` folder); there it needs `DEPLOYED_DEMO_URL` set at the top of its script (the Cloud Run URL
+plus `/demo`), and the demo needs a `HOME_URL` repository variable (the Pages URL) so its Home link goes back there.
+Add the video links in the same script once the recordings exist.
 
 ## Mock data
 
@@ -205,11 +287,21 @@ To watch replay do it for you, run `python scripts/demo_session_expiry.py 1`, `2
 
 See [REPORT.md](REPORT.md) §6 and §7 for the full list. The ones a reviewer is most likely to hit:
 
-- **Allowlist scope:** it is checked on explicit navigation and action types. A click on a link is not URL-checked.
-- **Risk classification** looks at button names only. The address-change capability saves through a button that is
-  not flagged, so it runs without a gate even as a draft.
+- **Allowlist scope:** every navigation of the browser (goto, link click, script, iframe, popup) is checked by origin
+  and path and blocked before it is sent. An HTTP redirect to an origin outside the list is the exception: Playwright
+  cannot intercept the second hop, so that request is sent, then detected, and the step fails. Service workers are
+  blocked. Subresource requests (images, scripts, fetch) are not checked.
+- **Risk classification** is a keyword heuristic on button names. It now flags "Save Changes", and the stored
+  address-change artifact was corrected, but a write button with an unlisted name is still `safe`. `cli.py approve`
+  lists every step with its risk; the reviewer is responsible for catching what the heuristic missed.
+- **Retries:** a click that was sent is never re-sent by replay, automatically or after a human answers "resume".
+  A navigate (a GET) and a fill or select (setting the same value again) can be retried once after a timeout; a
+  select that submits the page by itself would be retried too.
+- **Commit retries** happen only when the artifact's commit check is declared authoritative (`absence_is_authoritative`),
+  which is true for the mock app only. The duplicate check after a retry detects a double write, it does not prevent one.
 - **Stuck detection** is a nudge, not a measure. It warns the model from the third arrival at the same screen, or the third identical action on an unchanged screen, where a screen is its URL plus its visible text, so it works when every screen shares one URL and does not fire while a form is being filled. A screen whose text changes every time (a clock) never matches, so it never warns. In the one recorded dead-end run it warned at step 12 and the agent gave up at step 13 of 14.
-- **Human handoff reach:** a headless run prints a DevTools link for local operators. Remote handoff, from a different machine, isn't built: a remote person needs an SSH tunnel to the printed port that they set up (nothing opens one), and the loopback debugging port has no authentication (`REMOTE_DEBUGGING=off` closes it).
+- **Human handoff reach:** a headless run prints a DevTools link for local operators. Remote handoff, from a different machine, isn't built: a remote person needs an SSH tunnel to the printed port that they set up (nothing opens one), and the loopback debugging port has no authentication, which is why it is off unless `REMOTE_DEBUGGING=on`.
+  With it off, a headless run's escalation is answered in the terminal only.
 - **Human handoff evidence:** the recorded discovery takeover ended in restarts, and the path where a human's actions
   become artifact steps is covered by tests, not by a recording. A replay escalation is recorded (`evidence/replay_20260930T235359Z_*`), but staged: the
   capability's declared recovery was removed in memory so replay would have to ask a person.

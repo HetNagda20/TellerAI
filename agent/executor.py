@@ -13,9 +13,9 @@ from playwright.sync_api import Page
 
 from agent.perception import PerceivedElement, Snapshot, resolve_locator, snapshot as take_snapshot
 from artifact.schema import Target
-from guardrails.allowlist import Allowlist
+from guardrails.allowlist import Allowlist, guard_navigation
 from guardrails.policy import classify_action
-from guardrails.redact import redact_value
+from guardrails.redact import redact_text, redact_value
 from handoff.session import HandoffSession, InterventionRequest
 
 logger = logging.getLogger(__name__)
@@ -80,6 +80,8 @@ class Executor:
         # Optional GestureController: marks each dispatched action as "ours" so a
         # human's own click/keypress elsewhere is detectable.
         self._gesture = gesture
+        # Every navigation of this page's context, by the model or a human, is checked against the allowlist.
+        self._off_allowlist = guard_navigation(page.context, allowlist)
 
     def _dispatch(self, fn):
         """Runs one real Playwright action, marked so gesture detection can tell it from a human's.
@@ -135,6 +137,10 @@ class Executor:
             return record.outcome == "approved", record.human_note
         return True, ""
 
+    def _fail_if_left_allowlist(self, log: StepLog, seen: int) -> None:
+        if len(self._off_allowlist) > seen:
+            log.ok, log.error = False, f"blocked by allowlist policy: navigation to {redact_text(self._off_allowlist[-1])}"
+
     # -- tools exposed to the LLM --------------------------------------------
 
     def navigate(self, url: str, rationale: str) -> dict[str, Any]:
@@ -146,12 +152,14 @@ class Executor:
             log.ok, log.error = False, f"navigate blocked: {note}"
             self.steps.append(log)
             return {"ok": False, "error": log.error}
+        seen = len(self._off_allowlist)
         try:
             self._dispatch(lambda: self.page.goto(url, wait_until="load"))
             log.url_after = self.page.url
             self.refresh_snapshot()
         except Exception as e:
             log.ok, log.error = False, str(e)
+        self._fail_if_left_allowlist(log, seen)
         self.steps.append(log)
         return {"ok": log.ok, "error": log.error, "snapshot": self.current_snapshot.to_prompt_text()}
 
@@ -184,6 +192,7 @@ class Executor:
         if value is not None:
             self.raw_values[log.index] = value
 
+        seen = len(self._off_allowlist)
         try:
             locator = resolve_locator(self.page, el)
 
@@ -201,6 +210,7 @@ class Executor:
             self.refresh_snapshot()
         except Exception as e:
             log.ok, log.error = False, str(e)
+        self._fail_if_left_allowlist(log, seen)
 
         self.steps.append(log)
         result: dict[str, Any] = {"ok": log.ok, "error": log.error}

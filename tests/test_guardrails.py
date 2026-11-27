@@ -20,10 +20,16 @@ def test_risk_classification_and_the_allowlist():
     assert classify_action("navigate", None, url_allowed=False) == "blocked"
     assert classify_action("navigate", None, url_allowed=True) == "safe"
 
-    al = Allowlist(allowed_domains=["127.0.0.1"], allowed_path_prefixes=["/member"], allowed_actions=["click"])
-    assert al.url_allowed("http://127.0.0.1:8000/member/1001")
+    al = Allowlist(allowed_origins=["http://127.0.0.1:8000"], allowed_path_prefixes=["/member"], allowed_actions=["click"])
+    assert al.url_allowed("http://127.0.0.1:8000/member/1001") and al.url_allowed("http://127.0.0.1:8000/member")
     assert not al.url_allowed("http://evil.example.com/member/1001")
     assert not al.url_allowed("http://127.0.0.1:8000/admin")
+    assert not al.url_allowed("http://127.0.0.1:8000/members")  # a prefix matches whole path segments
+    assert not al.url_allowed("http://127.0.0.1:9000/member/1001")  # another port is another origin
+    assert not al.url_allowed("https://127.0.0.1:8000/member/1001")  # and so is another scheme
+    assert not al.url_allowed("http://127.0.0.1:8000@evil.example.com/member/1001")  # userinfo tricks
+    assert not al.url_allowed("file:///etc/passwd") and not al.url_allowed("http://127.0.0.1:99999/member")
+    assert Allowlist(["http://127.0.0.1"], ["/"], []).url_allowed("http://127.0.0.1/x")  # no port means the default, 80
     assert al.action_allowed("click") and not al.action_allowed("delete")
 
 

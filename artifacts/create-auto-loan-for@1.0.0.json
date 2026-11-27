@@ -492,7 +492,8 @@
       "value": "{run_id}",
       "target": null
     },
-    "description": "Checks the member's loan list for this attempt's run id in the Source column."
+    "description": "Checks the member's loan list for this attempt's run id in the Source column.",
+    "absence_is_authoritative": true
   },
   "overall_risk": "confirm",
   "created_from_run_id": "discovery_20260930T194941Z",

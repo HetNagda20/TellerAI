@@ -204,6 +204,14 @@ class CommitVerification(BaseModel):
         description="Checked on the page reached by navigate_template. If it holds, the action is judged to have committed."
     )
     description: str
+    absence_is_authoritative: bool = Field(
+        default=False,
+        description=(
+            "True only when the reviewer knows that a write not found by this check did not happen and cannot appear "
+            "later (the app writes synchronously before it answers, and nothing queues the request). Only then may replay "
+            "re-run the transaction automatically. False: not found is treated as unknown, and replay stops or asks a human."
+        ),
+    )
 
 
 class Artifact(BaseModel):

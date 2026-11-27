@@ -1,0 +1,606 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Teller AI replay demo</title>
+<style>
+  /* The portfolio's dark "lake" palette. */
+  :root {
+    color-scheme: dark;
+    --ink: #0f1f2b; --deep: #12303c; --card: #173a47; --teal: #1f4d5a; --accent: #5ea3a3; --mist: #d9f1ef; --text: #f4fbfa; --muted: #9bbcbc;
+    --line: rgba(217, 241, 239, 0.16); --line-strong: rgba(217, 241, 239, 0.34); --glass: rgba(244, 251, 250, 0.04);
+    --ok: #7bd0a8; --warn: #e0a24a; --bad: #f08a82; --code: rgba(7, 15, 22, 0.55);
+    --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  /* Everything is sized in rem, and the root size follows the window, so the whole page scales from a phone to an ultrawide. */
+  /* One number sets the scale of the whole page: a share of the window, bounded so text stays legible. Every size below is in rem,
+     so the layout scales together like a vector image. 1440x900 gives 16px. */
+  html { scroll-behavior: smooth; font-size: clamp(12px, min(1.111vw, 1.786vh), 20px); -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0; color: var(--text); font: 1rem/1.5 Inter, system-ui, -apple-system, "Segoe UI", sans-serif; -webkit-font-smoothing: antialiased;
+    background: radial-gradient(56.25rem 31.25rem at 8% -10%, rgba(94, 163, 163, 0.18), transparent 60%), radial-gradient(43.75rem 31.25rem at 100% 0%, rgba(31, 77, 90, 0.55), transparent 55%), var(--ink);
+    background-attachment: fixed;
+  }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { color: var(--mist); }
+  code { font-family: var(--mono); background: var(--code); padding: 1px 0.375rem; border-radius: 0.3125rem; font-size: .85em; }
+  p { margin: 0; }
+  button { font: inherit; }
+  [hidden] { display: none !important; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  /* ---------- first screen: exactly one viewport, nothing to scroll ---------- */
+  .first { height: 100vh; height: 100dvh; display: flex; flex-direction: column; padding: clamp(.5rem, 1.4vh, 1rem) clamp(.7rem, 1.6vw, 1.8rem) .5rem; max-width: 125rem; margin: 0 auto; }
+  header { display: flex; align-items: center; gap: 0.875rem; padding: 0 2px 0.75rem; flex-wrap: wrap; }
+  .brand { display: flex; align-items: center; gap: 0.625rem; color: inherit; }
+  .brand:hover { color: inherit; }
+  .mark { width: 2rem; height: 2rem; border-radius: 0.5625rem; display: grid; place-items: center; background: linear-gradient(145deg, var(--accent), var(--teal)); box-shadow: 0 0.25rem 0.875rem rgba(94, 163, 163, 0.35); }
+  .mark svg { width: 1.125rem; height: 1.125rem; }
+  .brand h1 { margin: 0; font-size: 1.1rem; line-height: 1.1; letter-spacing: -0.01em; }
+  .brand small { display: block; color: var(--muted); font-size: .75rem; letter-spacing: .02em; }
+  .pills { display: flex; gap: 0.5rem; flex-wrap: wrap; margin-left: 0.375rem; }
+  .pill { font-size: .72rem; color: var(--mist); padding: 0.1875rem 0.625rem; border-radius: 62.4375rem; background: var(--glass); border: 1px solid var(--line); white-space: nowrap; }
+  .pill b { color: var(--accent); font-weight: 600; }
+  .head-links { margin-left: auto; font-size: .8rem; color: var(--muted); display: flex; gap: 0.875rem; align-items: center; }
+
+  .panels { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: clamp(.55rem, 1.2vw, 1.1rem); }
+  .card {
+    background: linear-gradient(180deg, rgba(23, 58, 71, 0.95), rgba(18, 48, 60, 0.95)); border: 1px solid var(--line); border-radius: 1rem; min-height: 0;
+    box-shadow: 0 0.625rem 1.875rem rgba(3, 10, 16, 0.35), inset 0 1px 0 rgba(244, 251, 250, 0.05);
+  }
+  .left { padding: clamp(.65rem, 1.1vw, 1.1rem); overflow-y: auto; display: flex; flex-direction: column; gap: clamp(.4rem, 1.1vh, .8rem); scrollbar-width: thin; scrollbar-color: var(--teal) transparent; }
+  .more { align-self: center; margin-top: 0.375rem; padding: 0.25rem 0.875rem; color: var(--muted); font-size: .8rem; border-radius: 62.4375rem; }
+  .more:hover { color: var(--text); background: var(--glass); }
+  .more span { display: inline-block; animation: nudge 2s ease-in-out infinite; }
+  @keyframes nudge { 50% { transform: translateY(0.1875rem); } }
+
+  /* mode switch */
+  .modes { display: inline-flex; padding: 0.1875rem; border-radius: 0.6875rem; background: var(--code); border: 1px solid var(--line); align-self: flex-start; }
+  .mode { border: 0; background: none; color: var(--muted); padding: 0.375rem 0.875rem; border-radius: 0.5rem; font-size: .82rem; cursor: pointer; transition: background .15s, color .15s; }
+  .mode:hover { color: var(--text); }
+  .mode[aria-selected="true"] { background: var(--teal); color: var(--text); font-weight: 600; box-shadow: 0 1px 0.375rem rgba(0, 0, 0, 0.3); }
+
+  .label { display: block; font-size: .68rem; font-weight: 600; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0 0 0.3125rem; }
+  input, select, textarea {
+    width: 100%; padding: 0.4375rem 0.6875rem; border: 1px solid var(--line-strong); border-radius: 0.625rem; background: rgba(15, 31, 43, 0.75); color: var(--text); font: inherit;
+    transition: border-color .15s, box-shadow .15s;
+  }
+  input:hover, select:hover, textarea:hover { border-color: rgba(94, 163, 163, 0.6); }
+  input:focus, select:focus, textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 0.1875rem rgba(94, 163, 163, 0.25); }
+  textarea { resize: none; line-height: 1.4; }
+  select { appearance: none; padding-right: 1.875rem; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1l5 5 5-5' fill='none' stroke='%239bbcbc' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 0.6875rem center; }
+
+  /* capability cards */
+  .caps { display: flex; flex-wrap: wrap; gap: 0.375rem; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 0.375rem; padding: 0.25rem 0.625rem; border-radius: 62.4375rem; border: 1px solid var(--line-strong); background: var(--glass); color: var(--text);
+    font-size: .76rem; cursor: pointer; transition: border-color .15s, background .15s, transform .15s;
+  }
+  .chip:hover { border-color: rgba(94, 163, 163, 0.7); transform: translateY(-1px); }
+  .chip[aria-pressed="true"] { background: rgba(94, 163, 163, 0.22); border-color: var(--accent); color: var(--mist); font-weight: 600; }
+  .chip i { width: 0.4375rem; height: 0.4375rem; border-radius: 50%; background: var(--warn); }
+  .desc { color: var(--muted); font-size: .78rem; line-height: 1.35; }
+  .desc em { font-style: normal; color: var(--warn); }
+
+  .fields { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem 0.75rem; }
+  .row { display: grid; grid-template-columns: 2fr 1fr; gap: 0.75rem; }
+
+  .run {
+    width: 100%; flex-shrink: 0; padding: 0.625rem 1.125rem; border: 0; border-radius: 0.75rem; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 0.5625rem;
+    background: linear-gradient(135deg, #6fb7b7, var(--accent)); color: var(--ink); font-weight: 700; font-size: .95rem;
+    box-shadow: 0 0.5rem 1.375rem rgba(94, 163, 163, 0.32); transition: transform .15s, box-shadow .15s, filter .15s;
+  }
+  .run:hover:not(:disabled) { transform: translateY(-1px); box-shadow: 0 0.75rem 1.75rem rgba(94, 163, 163, 0.42); filter: brightness(1.05); }
+  .run:disabled { opacity: .5; cursor: not-allowed; box-shadow: none; }
+  .run svg { width: 0.9375rem; height: 0.9375rem; }
+  .small-btn { padding: 0.5625rem 1rem; border: 1px solid var(--accent); background: rgba(94, 163, 163, 0.16); color: var(--mist); border-radius: 0.625rem; cursor: pointer; font-weight: 600; font-size: .82rem; white-space: nowrap; transition: background .15s; }
+  .small-btn:hover:not(:disabled) { background: rgba(94, 163, 163, 0.3); }
+  .small-btn:disabled { opacity: .45; cursor: not-allowed; }
+  .ask-row { display: grid; grid-template-columns: 1fr auto; gap: 0.625rem; align-items: end; }
+  #askstate { margin-top: 0.375rem; font-size: .78rem; color: var(--muted); }
+  .optrow { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap; }
+  .check { display: inline-flex; align-items: center; gap: 0.5rem; font-size: 0.8rem; color: var(--muted); cursor: pointer; }
+  .check input { width: 1rem; height: 1rem; accent-color: var(--accent); padding: 0; }
+  .linkbtn { border: 0; background: none; color: var(--accent); font-size: 0.78rem; cursor: pointer; padding: 0.15rem 0.3rem; border-radius: 0.4rem; }
+  .linkbtn:hover { color: var(--mist); text-decoration: underline; }
+  .bank-links { margin-top: 0.6rem; display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; font-size: 0.78rem; color: var(--muted); }
+  .bank-links a { padding: 0.2rem 0.65rem; border-radius: 999px; border: 1px solid rgba(94, 163, 163, 0.5); background: rgba(94, 163, 163, 0.12); color: var(--mist); }
+  .bank-links a:hover { background: rgba(94, 163, 163, 0.28); }
+  .problems { color: var(--bad); font-size: .82rem; }
+
+  /* result */
+  .result { flex-shrink: 0; border: 1px solid var(--line); background: var(--glass); border-radius: 0.875rem; padding: 0.625rem 0.875rem; position: relative; overflow: hidden; }
+  .result-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.5rem; }
+  .result-head h2 { margin: 0; font-size: .68rem; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); font-weight: 600; }
+  .badge { display: inline-flex; align-items: center; gap: 0.375rem; padding: 2px 0.6875rem; border-radius: 62.4375rem; font-size: .76rem; font-weight: 700; border: 1px solid currentColor; color: var(--muted); }
+  .badge::before { content: ""; width: 0.4375rem; height: 0.4375rem; border-radius: 50%; background: currentColor; }
+  .badge.success { color: var(--ok); background: rgba(123, 208, 168, 0.1); } .badge.business_outcome { color: var(--warn); background: rgba(224, 162, 74, 0.1); } .badge.hard_failure { color: var(--bad); background: rgba(240, 138, 130, 0.1); }
+  .badge.running { color: var(--accent); } .badge.running::before { animation: pulse 1s infinite; }
+  .bar { position: absolute; left: 0; right: 0; top: 0; height: 2px; background: linear-gradient(90deg, transparent, var(--accent), transparent); background-size: 40% 100%; background-repeat: no-repeat; animation: slide 1.2s linear infinite; }
+  @keyframes slide { from { background-position: -40% 0; } to { background-position: 140% 0; } }
+  #now { overflow-wrap: anywhere; color: var(--muted); font-size: .78rem; font-family: var(--mono); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .metrics { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.25rem; }
+  .metric { padding: 0.5rem 0.875rem; border-radius: 0.6875rem; background: rgba(15, 31, 43, 0.6); border: 1px solid var(--line); }
+  .metric small { display: block; font-size: .64rem; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
+  .metric strong { font-family: var(--mono); font-size: 1.1rem; color: var(--mist); letter-spacing: .01em; }
+  .facts { list-style: none; margin: 0.5rem 0 0; padding: 0; display: grid; gap: 0.25rem; }
+  .facts li { position: relative; padding-left: 1rem; font-size: .82rem; color: var(--text); line-height: 1.4; }
+  .facts li::before { content: "\2192"; position: absolute; left: 0; color: var(--accent); }
+  .facts li.quiet { color: var(--muted); }
+  .empty { color: var(--muted); font-size: .82rem; }
+
+  /* live browser */
+  .right { display: flex; flex-direction: column; padding: 0; overflow: hidden; }
+  .chrome { display: flex; align-items: center; gap: 0.75rem; padding: 0.625rem 0.875rem; background: rgba(15, 31, 43, 0.55); border-bottom: 1px solid var(--line); }
+  .lights { display: flex; gap: 0.375rem; } .lights i { width: 0.625rem; height: 0.625rem; border-radius: 50%; background: rgba(217, 241, 239, 0.22); }
+  .url { flex: 1; min-width: 0; padding: 0.25rem 0.75rem; border-radius: 62.4375rem; background: var(--code); border: 1px solid var(--line); color: var(--muted); font-family: var(--mono); font-size: .72rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .live-tag { display: inline-flex; align-items: center; gap: 0.375rem; font-size: .68rem; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+  .dot { width: 0.5rem; height: 0.5rem; border-radius: 50%; background: rgba(217, 241, 239, 0.3); }
+  .dot.live { background: var(--bad); box-shadow: 0 0 0.625rem var(--bad); animation: pulse 1.2s infinite; }
+  .live-tag.on { color: var(--bad); }
+  @keyframes pulse { 50% { opacity: .35; } }
+  .icon-btn { border: 1px solid var(--line); background: var(--glass); color: var(--muted); width: 1.75rem; height: 1.75rem; border-radius: 0.5rem; cursor: pointer; display: grid; place-items: center; transition: color .15s, border-color .15s; }
+  .icon-btn:hover { color: var(--text); border-color: var(--accent); }
+  .icon-btn svg { width: 0.875rem; height: 0.875rem; }
+  .screen {
+    flex: 1; min-height: 0; margin: 0.75rem; border-radius: 0.625rem; border: 1px solid var(--line); overflow: hidden; display: grid; place-items: center; cursor: zoom-in; position: relative;
+    background: radial-gradient(circle at 1px 1px, rgba(217, 241, 239, 0.07) 1px, transparent 0) 0 0 / 1.125rem 1.125rem, var(--code);
+  }
+  /* Filled and anchored top-left so the small legacy pages read at a useful size; the enlarged view shows the whole page. */
+  .screen img { width: 100%; height: 100%; object-fit: cover; object-position: left top; display: block; }
+  .zoomed .screen img { object-fit: contain; object-position: center; }
+  .screen.empty-state { cursor: default; }
+  .empty-art { text-align: center; color: var(--muted); padding: 1.5rem; max-width: 20rem; }
+  .empty-art svg { width: 5.25rem; height: 4.125rem; margin-bottom: 0.75rem; opacity: .85; }
+  .empty-art strong { display: block; color: var(--text); font-weight: 600; margin-bottom: 0.25rem; }
+  .empty-art span { font-size: .8rem; }
+  .zoomed { position: fixed; inset: clamp(0.375rem, 1.2vw, 1.125rem); z-index: 50; box-shadow: 0 0 0 100vmax rgba(7, 15, 22, 0.78), 0 1.5rem 4.375rem rgba(0, 0, 0, 0.55); }
+  .zoomed .screen { cursor: zoom-out; }
+  .hint { font-size: .72rem; color: var(--muted); padding: 0 1rem 0.625rem; text-align: right; }
+
+  /* ---------- below the first screen ---------- */
+  .details { max-width: 125rem; margin: 0 auto; padding: 1.8rem clamp(.7rem, 1.6vw, 1.8rem) 4.5rem; }
+  .details h3 { margin: 0 0 0.875rem; font-size: .68rem; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
+  .tabs { display: inline-flex; padding: 0.1875rem; border-radius: 0.6875rem; background: var(--code); border: 1px solid var(--line); margin-bottom: 1rem; flex-wrap: wrap; }
+  .tab { border: 0; background: none; color: var(--muted); padding: 0.4375rem 1rem; border-radius: 0.5rem; font-size: .82rem; cursor: pointer; }
+  .tab:hover { color: var(--text); }
+  .tab[aria-selected="true"] { background: var(--teal); color: var(--text); font-weight: 600; }
+  .panel { padding: 1rem; overflow-x: auto; }
+  pre { background: var(--code); border: 1px solid var(--line); border-radius: 0.75rem; padding: 0.875rem; overflow-x: auto; font: .8rem/1.55 var(--mono); margin: 0; white-space: pre-wrap; color: var(--mist); }
+  .logbox { max-height: 55vh; overflow-y: auto; }
+  table { border-collapse: collapse; width: 100%; font-size: .85rem; }
+  th { font-size: .66rem; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); font-weight: 600; }
+  td, th { text-align: left; padding: 0.5rem 0.625rem; border-bottom: 1px solid var(--line); }
+  td:first-child { font-family: var(--mono); color: var(--muted); width: 3rem; }
+  td:nth-child(3) { font-family: var(--mono); color: var(--accent); }
+  .details img { max-width: 100%; border-radius: 0.625rem; border: 1px solid var(--line); }
+  .note { color: var(--muted); font-size: .82rem; margin-bottom: 0.75rem; }
+
+  @media (max-width: 1240px) { .pill:nth-child(3) { display: none; } header { gap: 10px; } .head-links { gap: 10px; } }
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+  /* Reflow by the window's shape, not a fixed width: side by side while it is wide and landscape-ish, stacked otherwise. */
+  @media (max-width: 899px), (max-aspect-ratio: 6/5) {
+    html { font-size: clamp(13px, 1.1vw + 7px, 19px); }
+    .first { height: auto; min-height: 100dvh; }
+    .panels { grid-template-columns: minmax(0, 1fr); }
+    .left { overflow: visible; }
+    .right { min-height: 0; }
+    .screen { aspect-ratio: 16 / 10; flex: none; }
+    .head-links { margin-left: 0; }
+    .more { display: none; }
+  }
+  /* Short windows: drop the extras so the controls and the result still fit the first screen. */
+  @media (max-height: 700px) and (min-width: 900px) and (min-aspect-ratio: 6/5) {
+    .desc, .brand small, .hint { display: none; }
+    input, select, textarea { padding-top: 0.3125rem; padding-bottom: 0.3125rem; }
+    .run { padding-top: 0.5rem; padding-bottom: 0.5rem; }
+    .empty-art svg { display: none; }
+  }
+  @media (max-width: 640px) { .pills, .brand small { display: none; } header { gap: .5rem; } .head-links { flex-wrap: wrap; gap: .5rem; } .fields, .row { grid-template-columns: 1fr; } }
+  @media (max-width: 380px) { .modes { width: 100%; } .mode { flex: 1; padding-inline: .5rem; } }
+  /* Touch screens: bigger targets, and 1rem inputs so phones do not zoom on focus. */
+  @media (pointer: coarse) {
+    input, select, textarea { font-size: max(1rem, 1rem); padding-top: 0.625rem; padding-bottom: 0.625rem; }
+    .chip { padding: .55rem .9rem; }
+    .icon-btn { width: 2.5rem; height: 2.5rem; }
+    .mode, .tab { padding-top: .6rem; padding-bottom: .6rem; }
+  }
+</style>
+</head>
+<body>
+<div class="first">
+  <header>
+    <a class="brand" id="brand" href="#" title="Back to the Teller AI home page">
+      <div class="mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="#0f1f2b" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12l5 5L20 6"/></svg></div>
+      <div><h1>Teller AI</h1><small>Deterministic replay demo</small></div>
+    </a>
+    <div class="pills">
+      <span class="pill"><b>No model</b> in the replay</span>
+      <span class="pill">Headless <b>Chromium</b></span>
+      <span class="pill">Approved path, fresh bank by default</span>
+    </div>
+    <div class="head-links">
+      <a href="#" id="home-link" hidden>&larr; Home</a>
+      <a href="/?bank=1" target="_blank" rel="noopener">Open the mock bank</a>
+      <span><code>teller</code> / <code>teller-demo-pass</code></span>
+    </div>
+  </header>
+
+  <div class="panels">
+    <section class="card left" aria-label="Controls and result">
+      <div class="modes" role="tablist">
+        <button class="mode" role="tab" aria-selected="true" data-mode="pick">Pick a capability</button>
+        <button class="mode" role="tab" aria-selected="false" data-mode="ask">Ask in plain English</button>
+      </div>
+
+      <div id="ask" hidden>
+        <label class="label" for="goal">What should it do?</label>
+        <div class="ask-row">
+          <textarea id="goal" rows="2" maxlength="300">Transfer $75 from member 12345 savings to member 20001 checking.</textarea>
+          <button id="interpret" class="small-btn">Interpret</button>
+        </div>
+        <p id="askstate" aria-live="polite"></p>
+      </div>
+
+      <div>
+        <span class="label">Capability</span>
+        <div id="caps" class="caps" role="group" aria-label="Capability"></div>
+        <select id="capability" hidden aria-hidden="true" tabindex="-1"></select>
+        <p id="description" class="desc" style="margin-top:.5rem"></p>
+      </div>
+
+      <div id="fields" class="fields"></div>
+
+      <div class="row">
+        <div>
+          <label class="label" for="scenario">What goes wrong? (optional)</label>
+          <select id="scenario"></select>
+        </div>
+        <div>
+          <label class="label" for="pace">Speed</label>
+          <select id="pace"><option value="watch">Watchable</option><option value="fast">Fast</option></select>
+        </div>
+      </div>
+
+      <div class="optrow">
+        <label class="check" title="On: the bank starts from the same data every run, so results repeat and balances never run out. Off: runs pile up in the bank."><input type="checkbox" id="fresh" checked><span>Fresh bank data each run</span></label>
+        <button type="button" id="reset" class="linkbtn" title="Put the bank back to its starting data now">Reset the bank now</button>
+      </div>
+
+      <button id="run" class="run"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5v15a1 1 0 0 0 1.5.86l12-7.5a1 1 0 0 0 0-1.72l-12-7.5A1 1 0 0 0 7 4.5z"/></svg>Run it</button>
+      <div id="problems" class="problems" role="alert"></div>
+
+      <div class="result">
+        <div class="bar" id="bar" hidden></div>
+        <div class="result-head"><h2>Result</h2><span id="state" class="badge" hidden>running</span></div>
+        <p id="idle" class="empty">Pick a capability and press Run. The outcome appears here, and the browser runs live on the right.</p>
+        <div id="live" hidden>
+          <p id="now" aria-live="polite"></p>
+          <div id="outcome"></div>
+        </div>
+      </div>
+    </section>
+
+    <aside class="card right" aria-label="Live browser view">
+      <div class="chrome">
+        <div class="lights" aria-hidden="true"><i></i><i></i><i></i></div>
+        <div class="url" id="url">127.0.0.1:8000 &middot; mock credit-union console</div>
+        <span class="live-tag" id="livetag"><span id="dot" class="dot"></span><span id="viewstate">Idle</span></span>
+        <button class="icon-btn" id="zoom" title="Enlarge" aria-label="Enlarge or shrink the live view"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg></button>
+      </div>
+      <div class="screen empty-state" id="screen" role="button" tabindex="0" aria-label="Enlarge or shrink the live view">
+        <div class="empty-art" id="placeholder">
+          <svg viewBox="0 0 84 66" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="78" height="52" rx="7"/><path d="M3 16h78"/><circle cx="11" cy="10" r="1.2" fill="currentColor"/><circle cx="17" cy="10" r="1.2" fill="currentColor"/><path d="M30 32l16 8-7 2-3 7z" fill="currentColor" fill-opacity=".25"/></svg>
+          <strong>The browser appears here</strong>
+          <span>Press Run to watch a real headless Chromium work through the bank, live.</span>
+        </div>
+        <img id="view" alt="Live view of the browser running the capability" hidden>
+      </div>
+      <p class="hint" id="hint">Click the screen to enlarge</p>
+    </aside>
+  </div>
+
+  <a class="more" href="#details">Logs, steps and details <span>&#8595;</span></a>
+</div>
+
+<section class="details" id="details">
+  <h3>Run details</h3>
+  <div class="tabs" role="tablist">
+    <button class="tab" role="tab" aria-selected="true" data-tab="log">Log</button>
+    <button class="tab" role="tab" aria-selected="false" data-tab="steps">Steps</button>
+    <button class="tab" role="tab" aria-selected="false" data-tab="final">Final page</button>
+    <button class="tab" role="tab" aria-selected="false" data-tab="json">Full result</button>
+  </div>
+  <div class="card panel" data-panel="log"><pre id="log" class="logbox" aria-live="off">Nothing has run yet.</pre></div>
+  <div class="card panel" data-panel="steps" hidden>
+    <p class="note">Each step and the locator that found its target. A transaction that was retried shows both attempts.</p>
+    <table><thead><tr><th>#</th><th>Action</th><th>Locator used</th></tr></thead><tbody id="steps"></tbody></table>
+  </div>
+  <div class="card panel" data-panel="final" hidden><img id="shot" alt="Screenshot of the page at the end of the run" hidden><p id="noshot" class="note">No run yet.</p></div>
+  <div class="card panel" data-panel="json" hidden><pre id="json">No run yet.</pre></div>
+</section>
+
+<script>
+// Filled in by the server from the HOME_URL setting (the portfolio page that links here).
+const HOME_URL = "__HOME_URL__";
+const $ = (id) => document.getElementById(id);
+let caps = [];
+let running = false;       // a replay is in progress
+let interpreting = false;  // the router is still reading the request
+function syncRun() { $("run").disabled = running || interpreting; }
+
+function el(tag, text, cls) {
+  const e = document.createElement(tag);
+  if (text !== undefined) e.textContent = text;
+  if (cls) e.className = cls;
+  return e;
+}
+const pretty = (id) => id.replaceAll("-", " ").replace(/^./, (c) => c.toUpperCase());
+
+function renderChips() {
+  const box = $("caps");
+  box.replaceChildren();
+  for (const c of caps) {
+    const chip = el("button", pretty(c.id), "chip");
+    chip.type = "button";
+    chip.dataset.id = c.id;
+    chip.setAttribute("aria-pressed", String(c.id === $("capability").value));
+    if (c.risky) { const dot = document.createElement("i"); dot.title = "Has an irreversible step"; chip.prepend(dot); }
+    chip.addEventListener("click", () => { $("capability").value = c.id; renderCapability(); });
+    box.append(chip);
+  }
+}
+
+function renderCapability() {
+  const cap = caps.find((c) => c.id === $("capability").value);
+  for (const chip of $("caps").children) chip.setAttribute("aria-pressed", String(chip.dataset.id === cap.id));
+  const d = $("description");
+  d.replaceChildren(document.createTextNode(cap.description + " "));
+  if (cap.risky) d.append(el("em", "Has an irreversible step."));
+  const fields = $("fields");
+  fields.replaceChildren();
+  for (const input of cap.inputs) {
+    const wrap = document.createElement("div");
+    const label = el("label", input.name.replaceAll("_", " "), "label");
+    label.htmlFor = "in-" + input.name;
+    label.title = input.description;
+    let control;
+    if (input.choices) {
+      control = document.createElement("select");
+      for (const choice of input.choices) control.append(new Option(choice, choice));
+      if (input.choices.includes(input.example)) control.value = input.example;
+    } else {
+      control = document.createElement("input");
+      control.value = input.example;
+      if (input.type === "number") control.inputMode = "decimal";
+    }
+    control.id = "in-" + input.name;
+    control.dataset.name = input.name;
+    control.title = input.description;
+    wrap.append(label, control);
+    fields.append(wrap);
+  }
+  const scenario = $("scenario");
+  scenario.replaceChildren();
+  for (const s of cap.scenarios) scenario.append(new Option(s.label, s.id));
+}
+
+async function load() {
+  caps = await (await fetch("/demo/api/capabilities")).json();
+  for (const c of caps) $("capability").append(new Option(c.id, c.id));
+  $("capability").addEventListener("change", renderCapability);
+  renderChips();
+  renderCapability();
+}
+
+function setState(kind, text) {
+  const s = $("state");
+  s.hidden = false;
+  s.textContent = text || kind;
+  s.className = "badge " + kind;
+}
+
+async function run() {
+  $("problems").textContent = "";
+  const params = {};
+  for (const control of $("fields").querySelectorAll("[data-name]")) params[control.dataset.name] = control.value;
+  running = true; syncRun();
+  const res = await fetch("/demo/api/runs", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ capability: $("capability").value, params, scenario: $("scenario").value, pace: $("pace").value, fresh: $("fresh").checked }),
+  });
+  const body = await res.json();
+  if (!res.ok) {
+    $("problems").textContent = (body.problems || ["Something went wrong."]).join(" ");
+    running = false; syncRun();
+    return;
+  }
+  $("idle").hidden = true;
+  $("live").hidden = false;
+  $("bar").hidden = false;
+  $("outcome").replaceChildren();
+  $("now").textContent = "";
+  $("log").textContent = "";
+  setState("running");
+  watch(body.id);
+  poll(body.id);
+  $("live").scrollIntoView({ block: "nearest" });  // the left column scrolls on its own when the form is tall
+}
+
+function watch(id) {
+  const view = $("view");
+  view.hidden = false;
+  $("placeholder").hidden = true;
+  $("screen").classList.remove("empty-state");
+  $("dot").className = "dot live";
+  $("livetag").classList.add("on");
+  $("viewstate").textContent = "Live";
+  $("url").textContent = "127.0.0.1:8000 · " + $("capability").value;
+  view.src = "/demo/api/runs/" + id + "/stream?t=" + Date.now();
+}
+
+async function poll(id, seen = 0) {
+  let snap;
+  try {
+    snap = await (await fetch("/demo/api/runs/" + id + "?seen=" + seen)).json();
+  } catch (e) {
+    return setTimeout(() => poll(id, seen), 1000);
+  }
+  const events = snap.events || [];
+  $("log").textContent = events.map((e) => e.t.toFixed(1).padStart(5) + " s  " + e.text).join("\n");
+  if (events.length) $("now").textContent = events[events.length - 1].text;
+  if (snap.status !== "done") return poll(id, events.length);
+  finish(snap);
+}
+
+function fact(text, quiet) { return el("li", text, quiet ? "quiet" : ""); }
+
+function finish(snap) {
+  const r = snap.result || {};
+  $("dot").className = "dot";
+  $("livetag").classList.remove("on");
+  $("viewstate").textContent = "Finished";
+  $("bar").hidden = true;
+  setState(r.kind || "done");
+  $("now").textContent = "";
+  const out = $("outcome");
+  out.replaceChildren();
+  const facts = el("ul", undefined, "facts");
+  if (r.kind === "success") {
+    const entries = Object.entries(r.outputs || {});
+    if (entries.length) {
+      const metrics = el("div", undefined, "metrics");
+      for (const [k, v] of entries) {
+        const m = el("div", undefined, "metric");
+        m.append(el("small", k.replaceAll("_", " ")), el("strong", String(v)));
+        metrics.append(m);
+      }
+      out.append(metrics);
+    } else {
+      out.append(el("p", "Completed with no output values.", "empty"));
+    }
+    if (r.recovered_via_commit_verification) facts.append(fact("The confirmation page never appeared, but the run-ID check found the write and treated it as done."));
+    if (r.commit_attempts > 1) facts.append(fact("The whole transaction ran " + r.commit_attempts + " times: the first was verified as not written, so the money moved once."));
+    if (r.session_reauths) facts.append(fact("Replay signed back in " + r.session_reauths + " time(s) after the session expired."));
+    if ((r.unattended_risky_steps || []).length) facts.append(fact("Irreversible step ran unattended (approved artifact): step " + [...new Set(r.unattended_risky_steps)].join(", ") + ".", true));
+  } else if (r.kind === "business_outcome") {
+    facts.append(fact("Business outcome: " + r.business_outcome_name + ". " + (r.business_outcome_description || "")));
+    facts.append(fact("A legitimate result, not an error.", true));
+  } else {
+    const f = r.failure || {};
+    facts.append(fact("Failed" + (f.step_index !== undefined ? " at step " + f.step_index : "") + ": " + (f.message || "unknown")));
+    if (f.observed_page) facts.append(fact("Page showed: " + f.observed_page.slice(0, 160), true));
+  }
+  if (facts.children.length) out.append(facts);
+  if ((snap.links || []).length) {
+    const box = el("div", undefined, "bank-links");
+    box.append(el("span", snap.fresh ? "See it in the bank:" : "See it in the bank (earlier runs are still there):"));
+    for (const l of snap.links) {
+      const a = el("a", l.label);
+      a.href = l.url; a.target = "_blank"; a.rel = "noopener";
+      box.append(a);
+    }
+    out.append(box);
+  }
+
+  const body = $("steps");
+  body.replaceChildren();
+  for (const s of r.strategy_log || []) {
+    const tr = document.createElement("tr");
+    for (const text of [s.step_index, s.action, (s.strategy_used || "") + (s.recovered_condition ? " (recovered: " + s.recovered_condition + ")" : "")]) tr.append(el("td", String(text)));
+    body.append(tr);
+  }
+  const shot = $("shot");
+  shot.hidden = !snap.has_screenshot;
+  $("noshot").hidden = snap.has_screenshot;
+  if (snap.has_screenshot) shot.src = "/demo/api/runs/" + snap.id + "/screenshot";
+  $("json").textContent = JSON.stringify(r, null, 2);
+  running = false; syncRun();
+  $("outcome").scrollIntoView({ block: "nearest" });  // the result grew; keep it in view
+}
+
+for (const tab of document.querySelectorAll(".tab")) {
+  tab.addEventListener("click", () => {
+    for (const t of document.querySelectorAll(".tab")) t.setAttribute("aria-selected", String(t === tab));
+    for (const panel of document.querySelectorAll("[data-panel]")) panel.hidden = panel.dataset.panel !== tab.dataset.tab;
+  });
+}
+
+function setMode(mode) {
+  for (const m of document.querySelectorAll(".mode")) m.setAttribute("aria-selected", String(m.dataset.mode === mode));
+  $("ask").hidden = mode !== "ask";
+  $("description").hidden = mode === "ask";
+}
+
+async function interpret() {
+  const state = $("askstate");
+  state.textContent = "Asking the local Llama router. The first request can take 10 to 30 seconds while the model loads.";
+  $("interpret").disabled = true;
+  interpreting = true; syncRun();
+  try {
+    const res = await fetch("/demo/api/route", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ goal: $("goal").value }),
+    });
+    const body = await res.json();
+    if (!res.ok) { state.textContent = (body.problems || ["Something went wrong."]).join(" "); return; }
+    if (body.action !== "replay") {
+      state.textContent = "No saved capability matches this request (" + body.reason + "). Discovery would be needed, and discovery is not hosted here. From the command line, `cli.py task` starts one.";
+      return;
+    }
+    $("capability").value = body.capability;
+    renderCapability();
+    for (const [name, value] of Object.entries(body.params)) {
+      const control = $("in-" + name);
+      if (control) control.value = value;
+    }
+    const notes = (body.reason.match(/\((.*)\)$/) || [])[1];
+    state.textContent = "The router chose " + body.capability + " and the validator accepted the values" + (notes ? " (" + notes + ")" : "") + ". Check them, then press Run." + (body.risky ? " It has an irreversible step." : "");
+  } catch (e) {
+    state.textContent = "Could not reach the router.";
+  } finally {
+    $("interpret").disabled = false;
+    interpreting = false; syncRun();
+  }
+}
+
+async function checkRouter() {
+  try {
+    const status = await (await fetch("/demo/api/router")).json();
+    if (!status.available) {
+      $("interpret").disabled = true;
+      $("askstate").textContent = status.reason;
+    }
+  } catch (e) { /* the button will report the problem when pressed */ }
+}
+
+for (const m of document.querySelectorAll(".mode")) m.addEventListener("click", () => setMode(m.dataset.mode));
+$("interpret").addEventListener("click", interpret);
+checkRouter();
+
+function toggleZoom(force) {
+  const panel = document.querySelector(".right");
+  const on = force === undefined ? !panel.classList.contains("zoomed") : force;
+  panel.classList.toggle("zoomed", on);
+  $("hint").textContent = on ? "Click the screen or press Esc to close" : "Click the screen to enlarge";
+}
+$("screen").addEventListener("click", () => toggleZoom());
+$("zoom").addEventListener("click", () => toggleZoom());
+$("screen").addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleZoom(); } });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") toggleZoom(false); });
+
+$("reset").addEventListener("click", async () => {
+  $("problems").textContent = "";
+  const res = await fetch("/demo/api/reset", { method: "POST" });
+  const body = await res.json();
+  $("problems").textContent = res.ok ? "" : (body.problems || ["Could not reset."]).join(" ");
+  if (res.ok) { $("reset").textContent = "Bank reset"; setTimeout(() => { $("reset").textContent = "Reset the bank now"; }, 1800); }
+});
+$("run").addEventListener("click", run);
+if (HOME_URL) { $("brand").href = HOME_URL; $("home-link").href = HOME_URL; $("home-link").hidden = false; }
+else { $("brand").removeAttribute("href"); $("brand").style.cursor = "default"; }
+load();
+</script>
+</body>
+</html>

@@ -27,14 +27,13 @@ from artifact.schema import (
     BusinessOutcomeSignature,
     Checkpoint,
     CheckpointKind,
-    CommitVerification,
     RecoverableCondition,
 )
-from guardrails.allowlist import Allowlist
-from guardrails.policy import classify_action
+from guardrails.allowlist import Allowlist, guard_navigation
 from guardrails.redact import redact_text, redact_value
 from handoff.gesture import GestureController
 from handoff.remote import free_loopback_port, launch_args, remote_debugging_enabled
+from handoff.window import new_page as new_window_page, window_args
 from handoff.session import HandoffSession, InterventionRequest, _CliOperator
 from replay.locators import ResolutionError, resolve_frame_chain, resolve_target, resolve_text
 from replay.outcomes import EscalationRecord, FailureDetail, ReplayResult, StrategyLogEntry
@@ -203,6 +202,7 @@ class _StepOutcome:
     expected: str = ""
     observed: str = ""
     message: str = ""
+    dispatched: bool = False  # the action may have reached the app; never send it again automatically
 
 
 def _primary_id(artifact: Artifact, params: dict[str, str]) -> str:
@@ -225,20 +225,27 @@ def _verify_commit(page: Page, artifact: Artifact, params: dict[str, str]) -> Op
     """Checks whether a failed step actually committed. True means evidence it did, False means checked and nothing, None means the check could not complete. None is not False.
     A history page behind an expired session would read as "nothing found", so the check signs back in first."""
     verification = artifact.commit_verification
+    allowlist = Allowlist.load()
     try:
         url = _fmt(verification.navigate_template, params)
+        if not allowlist.url_allowed(url):
+            logger.warning("commit check blocked by allowlist url=%s", redact_text(url))
+            return None
         page.goto(url, wait_until="load")
         signed_out = next((c for c in _effective_recoverables(artifact) if c.restart_after_recovery and _check_checkpoint(page, c.detect, params)), None)
         if signed_out is not None:
-            _execute_recovery(page, signed_out, params, Allowlist.load())
+            _execute_recovery(page, signed_out, params, allowlist)
             page.goto(url, wait_until="load")
+        if not allowlist.url_allowed(page.url):  # redirected off the allowlist: whatever that page says is not evidence
+            return None
         return _check_checkpoint(page, verification.detect, params)
     except Exception:
         return None
 
 
 def _verify_commit_settled(page: Page, artifact: Artifact, params: dict[str, str]) -> Optional[bool]:
-    """Trusts a 'no evidence' answer only after a short wait and a second look, so a lagging history page isn't mistaken for a transaction that never happened."""
+    """Looks twice, with a short wait between, before answering "not found". The second look only helps with a page
+    that lags by less than the wait; it proves nothing about a write that appears later (see absence_is_authoritative)."""
     first = _verify_commit(page, artifact, params)
     if first is not False:
         return first
@@ -274,7 +281,8 @@ def _resolve_ambiguous_commit(
         logger.info("commit_verification found this attempt's run id capability=%s attempt=%s", artifact.capability_id, attempt)
         return "committed", outcome, None
 
-    if committed is False:
+    # Not found is proof of no commit only when the artifact's reviewer declared it so. Otherwise it is unknown.
+    if committed is False and artifact.commit_verification.absence_is_authoritative:
         if attempt < max_attempts:
             return "retry", outcome, None
         if escalate_on_failure and handoff is not None:
@@ -308,6 +316,10 @@ def _resolve_ambiguous_commit(
         )
         return "failed", outcome, None
 
+    unknown = (
+        f"this attempt's id ({run_tag}) was not found, but this check is not declared authoritative, so a write could "
+        "still appear later" if committed is False else "the declared check itself failed to complete"
+    )
     if escalate_on_failure and handoff is not None:
         record = handoff.escalate(
             InterventionRequest(
@@ -315,7 +327,7 @@ def _resolve_ambiguous_commit(
                 goal_or_capability=artifact.capability_id,
                 message=(
                     f"{_human_summary(artifact, step, params)} We also couldn't automatically confirm "
-                    f"whether this actually went through (checked: {artifact.commit_verification.description}). "
+                    f"whether this actually went through: {unknown} (checked: {artifact.commit_verification.description}). "
                     "Please check manually, e.g. the account's real transaction history, before answering. "
                     "Answering yes below means \"I've confirmed it went through\"; no means \"I've confirmed "
                     "it did not.\" Do not guess. "
@@ -337,9 +349,8 @@ def _resolve_ambiguous_commit(
         return "failed", outcome, escalation
 
     outcome.message = (
-        f"{outcome.message} Commit status could not be verified (the declared commit-verification "
-        "check itself failed to complete). Do NOT retry this capability with the same params without "
-        "manually confirming whether it already committed."
+        f"{outcome.message} Commit status could not be verified ({unknown}). Do NOT retry this capability with the "
+        "same params without manually confirming whether it already committed."
     )
     return "failed", outcome, None
 
@@ -392,6 +403,12 @@ def _gate_risky_step(
     )
 
 
+def _extra_launch_args() -> list[str]:
+    """Extra Chromium flags for container hosts, from CHROMIUM_EXTRA_ARGS (space separated). The hosted demo sets
+    --disable-dev-shm-usage, because Cloud Run gives Chromium too little shared memory. Empty everywhere else."""
+    return os.environ.get("CHROMIUM_EXTRA_ARGS", "").split()
+
+
 def replay_artifact(
     artifact: Artifact,
     params: dict[str, str],
@@ -399,9 +416,11 @@ def replay_artifact(
     escalate_on_failure: bool = False,
     operator_factory: Optional[Callable[[Page], object]] = None,
     slow_mo_ms: int = 0,
+    on_page: Optional[Callable[[Page], None]] = None,
 ) -> ReplayResult:
     """Replays an artifact with typed params. operator_factory supplies the human operator when a
-    gate or escalation needs one. slow_mo_ms only slows a headed run."""
+    gate or escalation needs one. slow_mo_ms only slows a headed run. on_page is called with each
+    attempt's page so a caller can watch it (a live view); nothing is read back from it."""
     missing = [p.name for p in artifact.inputs if p.required and p.name not in params]
     if missing:
         raise ValueError(f"Missing required params: {missing}")
@@ -466,8 +485,16 @@ def replay_artifact(
             # (handoff/remote.py); a plain replay keeps the browser closed to everything but Playwright.
             may_ask_a_person = escalate_on_failure or needs_gate or operator_factory is not None
             remote_port = free_loopback_port() if (may_ask_a_person and remote_debugging_enabled()) else None
-            browser = pw.chromium.launch(headless=headless, slow_mo=slow_mo_ms, args=launch_args(remote_port) if remote_port else [])
-            page = browser.new_page()
+            browser = pw.chromium.launch(
+                headless=headless, slow_mo=slow_mo_ms, args=[*_extra_launch_args(), *window_args(), *(launch_args(remote_port) if remote_port else [])]
+            )
+            page = new_window_page(browser)
+            off_allowlist = guard_navigation(page.context, allowlist)
+            if on_page is not None:
+                try:
+                    on_page(page)
+                except Exception:  # a broken viewer must never fail the run
+                    logger.warning("on_page observer failed", exc_info=True)
             last_response: dict = {}
 
             def _remember_document_response(response) -> None:
@@ -498,9 +525,36 @@ def replay_artifact(
 
             reached_confirm_step = False
 
+            def _finish(kind: str, screenshot: str, **fields) -> ReplayResult:
+                """Every way this attempt ends: the result with the fields all endings share, its screenshot, its evidence."""
+                if fields.get("failure") is not None and reached_confirm_step:
+                    fields["failure"].may_have_taken_effect = True
+                result = ReplayResult(
+                    kind=kind, capability_id=artifact.capability_id, version=artifact.version, run_id=run_id, outputs=outputs,
+                    steps_executed=steps_executed, strategy_log=strategy_log, escalations=escalations,
+                    unattended_risky_steps=unattended_risky, evidence_dir=str(evidence_dir), **fields,
+                )
+                page.screenshot(path=str(evidence_dir / screenshot))
+                _write_evidence(evidence_dir, artifact, params, result)
+                return result
+
+            def _run_guarded(step, recovered_name) -> _StepOutcome:
+                """One step, failed if it led anywhere off the allowlist (a blocked navigation, or a redirect hop that
+                guard_navigation could only record)."""
+                seen = len(off_allowlist)
+                outcome = _run_step(page, step, params, allowlist, strategy_log, recovered_name, step_timeout)
+                if len(off_allowlist) > seen:
+                    return _StepOutcome(
+                        False, expected="navigation within the allowlist", observed=redact_text(off_allowlist[-1])[:300],
+                        dispatched=outcome.dispatched or step.action == ActionType.CLICK,
+                        message="Blocked by allowlist policy: the step led to a page outside the allowlist.",
+                    )
+                return outcome
+
             def _duplicate_result():
-                """After a retried transaction succeeds, an earlier attempt's run id must not be in
-                the history. If it is, the money moved twice, so never report success."""
+                """Duplicate detection after a retried transaction succeeds: if an earlier attempt's run id is in the
+                history too, the money moved twice, so this is reported as a failure, never as success. It does not
+                prevent the duplicate, and it sees one only if the earlier write is visible by the time it looks."""
                 if attempt < 2 or artifact.commit_verification is None:
                     return None
                 if not _earlier_attempt_committed(page, artifact, params, run_id, attempt):
@@ -530,14 +584,7 @@ def replay_artifact(
                     escalations.append(
                         EscalationRecord(reason="commit_duplicate_suspected", outcome=record.outcome, human_note=record.human_note, resume=record.resume)
                     )
-                page.screenshot(path=str(evidence_dir / "hard_failure.png"))
-                dup = ReplayResult(
-                    kind="hard_failure", capability_id=artifact.capability_id, version=artifact.version, run_id=run_id,
-                    outputs=outputs, failure=detail, steps_executed=steps_executed, strategy_log=strategy_log,
-                    escalations=escalations, unattended_risky_steps=unattended_risky, evidence_dir=str(evidence_dir),
-                )
-                _write_evidence(evidence_dir, artifact, params, dup)
-                return dup
+                return _finish("hard_failure", "hard_failure.png", failure=detail)
 
             try:
                 restarts = 0  # per attempt: a fresh browser starts with a fresh session
@@ -575,23 +622,10 @@ def replay_artifact(
                     bo = _match_business_outcome(page, outcome_signatures, params)
                     if bo is not None:
                         logger.info("replay business_outcome capability=%s run_id=%s outcome=%s", artifact.capability_id, run_id, bo.name)
-                        result = ReplayResult(
-                            kind="business_outcome",
-                            capability_id=artifact.capability_id,
-                            version=artifact.version,
-                            run_id=run_id,
-                            outputs=outputs,
-                            business_outcome_name=bo.name,
-                            business_outcome_description=bo.description,
-                            business_outcome_source=outcome_source[bo.name],
-                            steps_executed=steps_executed,
-                            strategy_log=strategy_log,
-                            escalations=escalations, unattended_risky_steps=unattended_risky,
-                            evidence_dir=str(evidence_dir),
+                        return _finish(
+                            "business_outcome", "business_outcome.png", business_outcome_name=bo.name,
+                            business_outcome_description=bo.description, business_outcome_source=outcome_source[bo.name],
                         )
-                        page.screenshot(path=str(evidence_dir / "business_outcome.png"))
-                        _write_evidence(evidence_dir, artifact, params, result)
-                        return result
 
                     if pre_failure is None and step.risk == "confirm":
                         if artifact.status == ArtifactStatus.APPROVED:
@@ -607,21 +641,13 @@ def replay_artifact(
                                     "replay hard_failure (risky step not approved) capability=%s run_id=%s step=%s",
                                     artifact.capability_id, run_id, step.index,
                                 )
-                                result = ReplayResult(
-                                    kind="hard_failure", capability_id=artifact.capability_id, version=artifact.version,
-                                    run_id=run_id, outputs=outputs, failure=denial, steps_executed=steps_executed,
-                                    strategy_log=strategy_log, escalations=escalations, unattended_risky_steps=unattended_risky,
-                                    evidence_dir=str(evidence_dir),
-                                )
-                                page.screenshot(path=str(evidence_dir / "hard_failure.png"))
-                                _write_evidence(evidence_dir, artifact, params, result)
-                                return result
+                                return _finish("hard_failure", "hard_failure.png", failure=denial)
                         # Set before executing: if the confirm click times out, the
                         # underlying request may still have registered server side.
                         reached_confirm_step = True
 
                     if pre_failure is None:
-                        outcome = _run_step(page, step, params, allowlist, strategy_log, recovered_name, step_timeout)
+                        outcome = _run_guarded(step, recovered_name)
                         steps_executed += 1
                     else:
                         outcome = pre_failure
@@ -639,7 +665,11 @@ def replay_artifact(
                                     goal_or_capability=artifact.capability_id,
                                     message=(
                                         f"{_human_summary(artifact, step, params)} "
-                                        f"(Technical detail for support: step {step.index} [{step.action.value}]: {outcome.message})"
+                                        + (
+                                            "This step was already sent and may have taken effect, so replay will not send it "
+                                            "again; check the application before doing anything. " if outcome.dispatched else ""
+                                        )
+                                        + f"(Technical detail for support: step {step.index} [{step.action.value}]: {outcome.message})"
                                     ),
                                     step_index=step.index,
                                 )
@@ -657,10 +687,10 @@ def replay_artifact(
                                 )
                             )
                             # Bounded recovery: the human fixed something, so the same step gets
-                            # exactly one more try. Their actions are never captured, so replay
-                            # can't teach the artifact.
-                            if record.resume:
-                                outcome = _run_step(page, step, params, allowlist, strategy_log, recovered_name, step_timeout)
+                            # exactly one more try, unless it may already have taken effect. Their
+                            # actions are never captured, so replay can't teach the artifact.
+                            if record.resume and not outcome.dispatched:
+                                outcome = _run_guarded(step, recovered_name)
 
                     if not outcome.ok and reached_confirm_step and artifact.commit_verification is not None:
                         verdict, outcome, escalation = _resolve_ambiguous_commit(
@@ -680,50 +710,18 @@ def replay_artifact(
                             if duplicate is not None:
                                 return duplicate
                             logger.info("replay success (recovered via commit_verification) capability=%s run_id=%s", artifact.capability_id, run_id)
-                            page.screenshot(path=str(evidence_dir / "success.png"))
-                            result = ReplayResult(
-                                kind="success",
-                                capability_id=artifact.capability_id,
-                                version=artifact.version,
-                                run_id=run_id,
-                                outputs=outputs,
-                                steps_executed=steps_executed,
-                                strategy_log=strategy_log,
-                                escalations=escalations, unattended_risky_steps=unattended_risky,
-                                evidence_dir=str(evidence_dir),
-                                recovered_via_commit_verification=True,
-                            )
-                            _write_evidence(evidence_dir, artifact, params, result)
-                            return result
+                            return _finish("success", "success.png", recovered_via_commit_verification=True)
 
                     if not outcome.ok:
                         logger.error(
                             "replay hard_failure capability=%s run_id=%s step=%s action=%s message=%s",
                             artifact.capability_id, run_id, step.index, step.action.value, outcome.message,
                         )
-                        failure = FailureDetail(
-                            step_index=step.index,
-                            action=step.action.value,
-                            expected=outcome.expected,
-                            observed=outcome.observed,
-                            message=outcome.message,
-                            observed_page=_observed_page(page, last_response),
-                        )
-                        result = ReplayResult(
-                            kind="hard_failure",
-                            capability_id=artifact.capability_id,
-                            version=artifact.version,
-                            run_id=run_id,
-                            outputs=outputs,
-                            failure=failure,
-                            steps_executed=steps_executed,
-                            strategy_log=strategy_log,
-                            escalations=escalations, unattended_risky_steps=unattended_risky,
-                            evidence_dir=str(evidence_dir),
-                        )
-                        page.screenshot(path=str(evidence_dir / "hard_failure.png"))
-                        _write_evidence(evidence_dir, artifact, params, result)
-                        return result
+                        return _finish("hard_failure", "hard_failure.png", failure=FailureDetail(
+                            step_index=step.index, action=step.action.value, expected=outcome.expected,
+                            observed=outcome.observed, message=outcome.message, observed_page=_observed_page(page, last_response),
+                            may_have_taken_effect=outcome.dispatched,
+                        ))
 
                     if step.extract_as and outcome.observed:
                         outputs[step.extract_as] = outcome.observed
@@ -733,68 +731,38 @@ def replay_artifact(
                             "replay hard_failure (inline checkpoint) capability=%s run_id=%s step=%s",
                             artifact.capability_id, run_id, step.index,
                         )
-                        failure = FailureDetail(
-                            step_index=step.index,
-                            action=step.action.value,
-                            expected=f"inline checkpoint {step.checkpoint.kind.value}={step.checkpoint.value}",
-                            observed=page.url,
+                        return _finish("hard_failure", "hard_failure.png", failure=FailureDetail(
+                            step_index=step.index, action=step.action.value,
+                            expected=f"inline checkpoint {step.checkpoint.kind.value}={step.checkpoint.value}", observed=page.url,
                             message="Inline checkpoint failed after otherwise-successful action.",
-                            observed_page=_observed_page(page, last_response),
-                        )
-                        result = ReplayResult(
-                            kind="hard_failure", capability_id=artifact.capability_id, version=artifact.version,
-                            run_id=run_id, outputs=outputs, failure=failure, steps_executed=steps_executed,
-                            strategy_log=strategy_log, escalations=escalations, unattended_risky_steps=unattended_risky, evidence_dir=str(evidence_dir),
-                        )
-                        page.screenshot(path=str(evidence_dir / "hard_failure.png"))
-                        _write_evidence(evidence_dir, artifact, params, result)
-                        return result
+                            observed_page=_observed_page(page, last_response), may_have_taken_effect=True,
+                        ))
 
                 final_state, final_bo = _await_final_state(page, artifact, params, outcome_signatures, checkpoint_timeout)
                 if final_state == "outcome":
                     logger.info("replay business_outcome capability=%s run_id=%s outcome=%s", artifact.capability_id, run_id, final_bo.name)
-                    result = ReplayResult(
-                        kind="business_outcome", capability_id=artifact.capability_id, version=artifact.version,
-                        run_id=run_id, outputs=outputs, business_outcome_name=final_bo.name,
-                        business_outcome_description=final_bo.description, business_outcome_source=outcome_source[final_bo.name], steps_executed=steps_executed,
-                        strategy_log=strategy_log, escalations=escalations, unattended_risky_steps=unattended_risky, evidence_dir=str(evidence_dir),
+                    return _finish(
+                        "business_outcome", "business_outcome.png", business_outcome_name=final_bo.name,
+                        business_outcome_description=final_bo.description, business_outcome_source=outcome_source[final_bo.name],
                     )
-                    page.screenshot(path=str(evidence_dir / "business_outcome.png"))
-                    _write_evidence(evidence_dir, artifact, params, result)
-                    return result
 
                 if final_state == "timeout":
                     logger.error("replay hard_failure (final checkpoint) capability=%s run_id=%s", artifact.capability_id, run_id)
-                    failure = FailureDetail(
-                        step_index=len(artifact.steps) - 1,
-                        action="final_checkpoint",
+                    return _finish("hard_failure", "hard_failure.png", failure=FailureDetail(
+                        step_index=len(artifact.steps) - 1, action="final_checkpoint",
                         expected=f"{artifact.final_checkpoint.kind.value}={_fmt(artifact.final_checkpoint.value, params)}",
                         observed=page.url,
                         message=f"All steps executed but the final checkpoint did not hold within {checkpoint_timeout} ms.",
-                        observed_page=_observed_page(page, last_response),
-                    )
-                    result = ReplayResult(
-                        kind="hard_failure", capability_id=artifact.capability_id, version=artifact.version,
-                        run_id=run_id, outputs=outputs, failure=failure, steps_executed=steps_executed,
-                        strategy_log=strategy_log, escalations=escalations, unattended_risky_steps=unattended_risky, evidence_dir=str(evidence_dir),
-                    )
-                    page.screenshot(path=str(evidence_dir / "hard_failure.png"))
-                    _write_evidence(evidence_dir, artifact, params, result)
-                    return result
+                        observed_page=_observed_page(page, last_response), may_have_taken_effect=True,
+                    ))
 
                 duplicate = _duplicate_result()
                 if duplicate is not None:
                     return duplicate
                 logger.info("replay success capability=%s run_id=%s steps_executed=%s", artifact.capability_id, run_id, steps_executed)
-                page.screenshot(path=str(evidence_dir / "success.png"))
-                result = ReplayResult(
-                    kind="success", capability_id=artifact.capability_id, version=artifact.version, run_id=run_id,
-                    outputs=outputs, steps_executed=steps_executed, strategy_log=strategy_log,
-                    escalations=escalations, unattended_risky_steps=unattended_risky, evidence_dir=str(evidence_dir),
-                )
-                _write_evidence(evidence_dir, artifact, params, result)
-                return result
+                return _finish("success", "success.png")
             finally:
+                page.context.close()  # first, so a recording (RECORD_VIDEO_DIR) is written out
                 browser.close()
 
     attempt = 1
@@ -812,7 +780,9 @@ def replay_artifact(
 
 
 def _run_step(page, step, params, allowlist: Allowlist, strategy_log: list[StrategyLogEntry], recovered_name, timeout_ms: Optional[int] = None) -> _StepOutcome:
-    """Retries transient timeouts a few times with a short wait. A ResolutionError is not retried,
+    """Retries a timeout once after a short wait. Only timeouts from before a click is sent reach here: a click
+    that was sent and then failed comes back as a dispatched outcome and is never retried. A navigate (a GET) and a
+    fill/select (setting the same value again) are treated as safe to repeat. A ResolutionError is not retried,
     since every candidate was already tried."""
     last: Optional[_StepOutcome] = None
     for attempt in range(1, _TRANSIENT_RETRY_ATTEMPTS + 1):
@@ -926,10 +896,21 @@ def _run_step_once(page, step, params, allowlist: Allowlist, strategy_log: list[
 
         if step.action == ActionType.CLICK:
             if resolved.locator is not None:
-                resolved.locator.click(timeout=timeout_ms)
-            else:
-                page.mouse.click(resolved.coordinates["x"], resolved.coordinates["y"])
-            page.wait_for_load_state("domcontentloaded", timeout=timeout_ms)
+                # Waits until the control can be clicked without clicking it. A timeout here is before
+                # anything was sent, so _run_step may retry it.
+                resolved.locator.click(timeout=timeout_ms, trial=True)
+            try:
+                if resolved.locator is not None:
+                    resolved.locator.click(timeout=timeout_ms)
+                else:
+                    page.mouse.click(resolved.coordinates["x"], resolved.coordinates["y"])
+                page.wait_for_load_state("domcontentloaded", timeout=timeout_ms)
+            except Exception as e:  # noqa: BLE001 - the click may have been sent: the outcome is unknown
+                return _StepOutcome(
+                    False, expected=f"{step.action.value} to complete", observed=str(e)[:300], dispatched=True,
+                    message="The click may already have taken effect (it was sent, then the page did not finish "
+                    "loading), so it is not repeated.",
+                )
             _settle(page)
             return _StepOutcome(True)
 

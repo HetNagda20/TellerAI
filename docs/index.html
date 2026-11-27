@@ -1,0 +1,318 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Teller AI</title>
+<meta name="description" content="An LLM learns a legacy bank UI once. The result is a typed capability that replays deterministically, with no model in the loop.">
+<style>
+  /* The portfolio's dark "lake" palette, shared with the live demo. */
+  :root {
+    color-scheme: dark;
+    --ink: #0f1f2b; --deep: #12303c; --card: #173a47; --teal: #1f4d5a; --accent: #5ea3a3; --mist: #d9f1ef; --text: #f4fbfa; --muted: #9bbcbc;
+    --line: rgba(217, 241, 239, 0.16); --line-strong: rgba(217, 241, 239, 0.34); --glass: rgba(244, 251, 250, 0.04);
+    --warn: #e0a24a; --code: rgba(7, 15, 22, 0.55);
+    --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  /* One number sets the scale of the whole page: a share of the window width, bounded so text stays legible.
+     Every size below is in rem, so the page scales together like a vector image. */
+  html { scroll-behavior: smooth; font-size: clamp(14px, 1.1vw, 20px); -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0; color: var(--text); font: 1rem/1.6 Inter, system-ui, -apple-system, "Segoe UI", sans-serif; -webkit-font-smoothing: antialiased;
+    background: radial-gradient(62.5rem 35rem at 8% -8%, rgba(94, 163, 163, 0.2), transparent 60%), radial-gradient(50rem 35rem at 100% 0%, rgba(31, 77, 90, 0.55), transparent 55%), var(--ink);
+    background-attachment: fixed;
+  }
+  a { color: var(--accent); text-decoration: none; }
+  a:hover { color: var(--mist); }
+  p { margin: 0; }
+  code { font-family: var(--mono); background: var(--code); padding: 1px 0.375rem; border-radius: 0.3125rem; font-size: .85em; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 0.1875rem; }
+  [hidden] { display: none !important; }
+  .wrap { width: 100%; max-width: 84rem; margin: 0 auto; padding: 0 clamp(.9rem, 3vw, 2.5rem); }
+
+  /* nav */
+  nav { display: flex; align-items: center; gap: 0.75rem; padding: 1.125rem 0; }
+  .mark { width: 2rem; height: 2rem; border-radius: 0.5625rem; display: grid; place-items: center; background: linear-gradient(145deg, var(--accent), var(--teal)); box-shadow: 0 0.25rem 0.875rem rgba(94, 163, 163, 0.35); }
+  .mark svg { width: 1.125rem; height: 1.125rem; }
+  nav b { font-size: 1.05rem; letter-spacing: -0.01em; }
+  nav .links { margin-left: auto; display: flex; gap: 1.25rem; font-size: .88rem; }
+  nav .links a { color: var(--muted); } nav .links a:hover { color: var(--text); }
+  nav .links a.nav-demo { color: var(--ink); background: linear-gradient(135deg, #6fb7b7, var(--accent)); padding: 0.3rem 0.9rem; border-radius: 0.7rem; font-weight: 600; }
+  nav .links a.nav-demo:hover { color: var(--ink); filter: brightness(1.06); }
+  nav .links a[aria-disabled="true"] { opacity: .55; pointer-events: none; }
+
+  /* hero */
+  .hero { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); gap: clamp(1.5rem, 4vw, 3.5rem); align-items: center; padding: clamp(1rem, 4vw, 3rem) 0 clamp(2rem, 5vw, 4rem); }
+  .eyebrow { display: inline-flex; gap: 0.5rem; align-items: center; font-size: .75rem; letter-spacing: .08em; text-transform: uppercase; color: var(--accent); font-weight: 600; margin-bottom: 0.875rem; }
+  .eyebrow::before { content: ""; width: 1.375rem; height: 1px; background: var(--accent); }
+  h1 { margin: 0 0 1rem; font-size: 2.9rem; line-height: 1.1; letter-spacing: -0.025em; }
+  h1 em { font-style: normal; background: linear-gradient(90deg, var(--mist), var(--accent)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .lede { font-size: 1.1rem; color: var(--muted); max-width: 52ch; }
+  .actions { display: flex; flex-wrap: wrap; gap: 0.625rem; margin: 1.625rem 0 1.375rem; }
+  .btn { display: inline-flex; align-items: center; gap: 0.5rem; padding: 0.6875rem 1.25rem; border-radius: 0.75rem; font-weight: 600; font-size: .92rem; transition: transform .15s, box-shadow .15s, border-color .15s; }
+  .btn.primary { background: linear-gradient(135deg, #6fb7b7, var(--accent)); color: var(--ink); box-shadow: 0 0.5rem 1.375rem rgba(94, 163, 163, 0.32); }
+  .btn.primary:hover { transform: translateY(-1px); box-shadow: 0 0.75rem 1.75rem rgba(94, 163, 163, 0.42); color: var(--ink); }
+  .btn.primary[aria-disabled="true"] { opacity: .6; pointer-events: none; box-shadow: none; }
+  .btn.ghost { border: 1px solid var(--line-strong); color: var(--text); background: var(--glass); }
+  .btn.ghost:hover { border-color: rgba(94, 163, 163, 0.7); transform: translateY(-1px); color: var(--text); }
+  .btn svg { width: 0.875rem; height: 0.875rem; }
+  .pills { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+  .pill { font-size: .75rem; color: var(--mist); padding: 0.25rem 0.75rem; border-radius: 62.4375rem; background: var(--glass); border: 1px solid var(--line); }
+  .pill b { color: var(--accent); font-weight: 600; }
+
+  /* browser frame */
+  .frame { border-radius: 1rem; overflow: hidden; border: 1px solid var(--line); background: linear-gradient(180deg, rgba(23, 58, 71, 0.95), rgba(18, 48, 60, 0.95)); box-shadow: 0 1.5rem 3.75rem rgba(3, 10, 16, 0.5), inset 0 1px 0 rgba(244, 251, 250, 0.05); }
+  .chrome { display: flex; align-items: center; gap: 0.625rem; padding: 0.625rem 0.875rem; background: rgba(15, 31, 43, 0.55); border-bottom: 1px solid var(--line); }
+  .lights { display: flex; gap: 0.375rem; } .lights i { width: 0.625rem; height: 0.625rem; border-radius: 50%; background: rgba(217, 241, 239, 0.22); }
+  .url { flex: 1; min-width: 0; padding: 0.1875rem 0.75rem; border-radius: 62.4375rem; background: var(--code); border: 1px solid var(--line); color: var(--muted); font: .7rem var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tag { font-size: .65rem; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--accent); }
+  .frame img { display: block; width: 100%; height: auto; background: #d8d4cf; }
+  .frame figcaption { padding: 0.625rem 0.875rem; font-size: .78rem; color: var(--muted); border-top: 1px solid var(--line); }
+  figure { margin: 0; }
+
+  /* sections */
+  section { padding: clamp(1.2rem, 2.6vw, 2.2rem) 0; }
+  .kicker { font-size: .72rem; letter-spacing: .1em; text-transform: uppercase; color: var(--accent); font-weight: 600; margin-bottom: 0.5rem; }
+  h2 { margin: 0 0 0.625rem; font-size: 1.8rem; letter-spacing: -0.02em; line-height: 1.2; }
+  .sub { color: var(--muted); max-width: 64ch; margin-bottom: 1.375rem; }
+  .card { background: linear-gradient(180deg, rgba(23, 58, 71, 0.95), rgba(18, 48, 60, 0.95)); border: 1px solid var(--line); border-radius: 1rem; padding: 1.25rem; box-shadow: 0 0.625rem 1.875rem rgba(3, 10, 16, 0.3), inset 0 1px 0 rgba(244, 251, 250, 0.05); transition: border-color .2s, transform .2s; }
+  .card:hover { border-color: rgba(94, 163, 163, 0.6); }
+  .card h3 { margin: 0 0 0.375rem; font-size: 1rem; }
+  .card p { color: var(--muted); font-size: .9rem; line-height: 1.55; }
+  .grid { display: grid; gap: 0.875rem; }
+  /* Cards fill the row and wrap by available width, with no fixed breakpoint. */
+  .g3 { grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); } .g2 { grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); } .g4 { grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); }
+  .step-n { width: 1.875rem; height: 1.875rem; border-radius: 0.5625rem; display: grid; place-items: center; font: 700 .85rem var(--mono); color: var(--ink); background: linear-gradient(145deg, #6fb7b7, var(--accent)); margin-bottom: 0.75rem; }
+  .flow { display: flex; align-items: center; justify-content: center; gap: 0.625rem; flex-wrap: wrap; margin-top: 1.125rem; font-size: .8rem; color: var(--muted); }
+  .flow span { padding: 0.25rem 0.75rem; border-radius: 62.4375rem; border: 1px solid var(--line); background: var(--glass); }
+  .flow i { font-style: normal; color: var(--accent); }
+
+  .feature { display: flex; gap: 0.75rem; }
+  .ico { flex: none; width: 2.125rem; height: 2.125rem; border-radius: 0.625rem; display: grid; place-items: center; background: rgba(94, 163, 163, 0.16); border: 1px solid rgba(94, 163, 163, 0.4); color: var(--accent); }
+  .ico svg { width: 1.0625rem; height: 1.0625rem; }
+
+  /* diagram */
+  .diagram { position: relative; padding: 1rem; cursor: zoom-in; }
+  .diagram .pre { margin: 0; }
+  .diagram svg { width: 100%; height: auto; max-width: none !important; }
+  .diagram .hint { position: absolute; top: 0.75rem; right: 0.875rem; font-size: .7rem; color: var(--muted); padding: 0.1875rem 0.625rem; border-radius: 62.4375rem; background: var(--code); border: 1px solid var(--line); }
+  .legend { display: flex; gap: 1.125rem; flex-wrap: wrap; margin-top: 0.875rem; font-size: .8rem; color: var(--muted); }
+  .legend b { color: var(--text); }
+  .overlay { position: fixed; inset: 0; z-index: 60; background: rgba(7, 15, 22, 0.88); display: grid; place-items: center; padding: clamp(0.5rem, 2vw, 1.75rem); cursor: zoom-out; }
+  .overlay .box { width: min(93.75rem, 100%); max-height: 100%; overflow: auto; border-radius: 1rem; border: 1px solid var(--line-strong); background: var(--deep); padding: 1.5rem; }
+  .overlay svg { width: 100%; height: auto; }
+
+  .video { aspect-ratio: 16 / 9; width: 100%; border-radius: 0.875rem; border: 1px dashed var(--line-strong); background: var(--glass); display: grid; place-items: center; text-align: center; color: var(--muted); padding: 1rem; font-size: .85rem; }
+  .video svg { width: 1.875rem; height: 1.875rem; margin: 0 auto 0.5rem; display: block; color: var(--accent); }
+  .video b { display: block; color: var(--text); font-weight: 600; margin-bottom: 2px; }
+  iframe.video { border-style: solid; padding: 0; }
+
+  .limits li { margin-bottom: 0.5rem; color: var(--muted); font-size: .92rem; }
+  .limits { margin: 0; padding-left: 1.25rem; }
+  .limits strong { color: var(--text); }
+  footer { padding: 2.25rem 0 3.75rem; color: var(--muted); font-size: .85rem; border-top: 1px solid var(--line); margin-top: 1.5rem; display: flex; flex-wrap: wrap; gap: 0.75rem; justify-content: space-between; }
+
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+  @media (max-width: 900px), (max-aspect-ratio: 1/1) {
+    .hero { grid-template-columns: minmax(0, 1fr); }
+  }
+  @media (max-width: 700px) { nav .links { display: none; } h1 { font-size: 2.2rem; } h2 { font-size: 1.5rem; } }
+  @media (max-width: 480px) { .actions .btn { width: 100%; justify-content: center; } .legend { gap: .5rem 1rem; } }
+  @media (pointer: coarse) { .btn { padding: .85rem 1.3rem; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <nav>
+    <div class="mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="#0f1f2b" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12l5 5L20 6"/></svg></div>
+    <b>Teller AI</b>
+    <div class="links"><a href="#how">How it works</a><a href="#architecture">Architecture</a><a href="#handles">What it handles</a><a href="#videos">Videos</a><a href="#limits">Limits</a><a href="#" id="nav-demo" class="nav-demo" aria-disabled="true">Live demo</a></div>
+  </nav>
+
+  <header class="hero">
+    <div>
+      <div class="eyebrow">Computer-use automation</div>
+      <h1>Teach an agent a legacy bank screen <em>once</em>. Replay it forever.</h1>
+      <p class="lede">An LLM learns a back-office UI that has no API. The result is a typed, versioned capability that replays deterministically, with no model in the loop.</p>
+      <div class="actions">
+        <a class="btn primary" id="demo-link" href="#" aria-disabled="true"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5v15a1 1 0 0 0 1.5.86l12-7.5a1 1 0 0 0 0-1.72l-12-7.5A1 1 0 0 0 7 4.5z"/></svg><span id="demo-label">Live demo: coming soon</span></a>
+        <a class="btn ghost" href="https://github.com/HetNagda20/TellerAI">Source on GitHub</a>
+        <a class="btn ghost" href="https://github.com/HetNagda20/TellerAI/blob/main/REPORT.md">Design write-up</a>
+      </div>
+      <div class="pills">
+        <span class="pill"><b>No model</b> in the replay</span>
+        <span class="pill">Exactly-once <b>money moves</b></span>
+        <span class="pill">Human takeover, <b>even headless</b></span>
+      </div>
+    </div>
+    <figure class="frame">
+      <div class="chrome"><div class="lights" aria-hidden="true"><i></i><i></i><i></i></div><div class="url">127.0.0.1:8000 &middot; transfer-funds</div><span class="tag">Replay</span></div>
+      <img src="img/replay-success.png" alt="Transfer confirmation page at the end of a recorded replay">
+      <figcaption>The last page of a recorded replay of <code>transfer-funds</code>, kept as evidence in the repo.</figcaption>
+    </figure>
+  </header>
+
+  <section id="problem">
+    <div class="kicker">The problem</div>
+    <h2>Credit unions run consoles with no API.</h2>
+    <p class="sub">Table layouts, iframes, one URL for every screen, slow pages, sessions that expire. An agent that re-reasons about the screen on every run is slow, costly and unpredictable, and it should not be moving money on a guess.</p>
+  </section>
+
+  <section id="how">
+    <div class="kicker">The idea</div>
+    <h2>The model discovers. The artifact is the capability.</h2>
+    <p class="sub">Deterministic replay executes it. Three phases, kept strictly apart.</p>
+    <div class="grid g3">
+      <div class="card"><div class="step-n">1</div><h3>Discover</h3><p>Claude reads an accessibility snapshot of the page and completes a goal once. A person can take over the live browser, and what they do is recorded as steps.</p></div>
+      <div class="card"><div class="step-n">2</div><h3>Save</h3><p>The run becomes a versioned, typed JSON artifact: ranked locators, typed inputs and outputs, a text success checkpoint, declared business outcomes and recoverable conditions.</p></div>
+      <div class="card"><div class="step-n">3</div><h3>Replay</h3><p>No model. Each step is resolved by ranked locators and checked. The result is a success, a business outcome such as "member not found", or a failure that says what the page showed.</p></div>
+    </div>
+    <div class="flow"><span>Goal</span><i>&rarr;</i><span>Claude drives the browser</span><i>&rarr;</i><span>Typed artifact</span><i>&rarr;</i><span>Deterministic replay</span><i>&rarr;</i><span>Success / business outcome / failure</span></div>
+  </section>
+
+  <section id="architecture">
+    <div class="kicker">Architecture</div>
+    <h2>The real import graph, with boundaries that tests enforce.</h2>
+    <p class="sub">One Python process. Replay never imports the model client or the discovery loop, and the router never imports a browser.</p>
+    <div class="card diagram" id="diagram" role="button" tabindex="0" aria-label="Enlarge the architecture diagram">
+      <span class="hint">Click to enlarge</span>
+      <pre class="mermaid pre">
+flowchart TD
+  cli["cli.py<br/>entry points"]
+  agent["agent/<br/>discovery loop, perception"]
+  replay["replay/<br/>deterministic engine"]
+  router["router/<br/>catalog, proposer, validator"]
+  artifact["artifact/<br/>schema, recorder, store"]
+  handoff["handoff/<br/>session, gesture, remote"]
+  guardrails["guardrails/<br/>allowlist, policy, redact"]
+  subgraph outside["External"]
+    mock["mock_app/<br/>target app"]
+    anthropic(["anthropic SDK"])
+    pw(["playwright"])
+    ollama(["Ollama, local"])
+  end
+  cli --> agent
+  cli --> replay
+  cli --> router
+  cli --> artifact
+  agent --> artifact
+  agent --> guardrails
+  agent --> handoff
+  replay --> artifact
+  replay --> guardrails
+  replay --> handoff
+  router --> artifact
+  artifact --> guardrails
+  handoff --> guardrails
+  agent --> anthropic
+  agent --> pw
+  replay --> pw
+  handoff --> pw
+  router -. "HTTP" .-> ollama
+  agent -. "browser" .-> mock
+  replay -. "browser" .-> mock
+      </pre>
+    </div>
+    <div class="legend"><span><b>Solid arrows</b> are imports.</span><span><b>Dotted arrows</b> are runtime calls over a socket.</span><span>Nothing in <code>artifact/</code> imports <code>agent/</code>.</span></div>
+  </section>
+
+  <section id="handles">
+    <div class="kicker">What it handles</div>
+    <h2>Built for the ways legacy systems actually fail.</h2>
+    <p class="sub">Each one is declared data or a bounded rule, tested, and visible in the result.</p>
+    <div class="grid g2">
+      <div class="card feature"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></div><div><h3>Slow legacy apps</h3><p>Replay waits for the page's state, not a page event, and checks a success phrase on the page rather than a URL.</p></div></div>
+      <div class="card feature"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18M17 7H9.5a2.5 2.5 0 0 0 0 5h5a2.5 2.5 0 0 1 0 5H7"/></svg></div><div><h3>Money that moves once</h3><p>Every request carries a per-attempt run ID. After an ambiguous failure, replay asks the app whether the write registered and retries once only if it did not.</p></div></div>
+      <div class="card feature"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg></div><div><h3>Expired sessions</h3><p>Replay signs back in; in tests the ledger ends with one transfer whether the expiry hits before, on, or after the confirm click.</p></div></div>
+      <div class="card feature"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l9 16H3z"/><path d="M12 10v4M12 17h.01"/></svg></div><div><h3>Risky steps</h3><p>A draft capability asks a person first. An approved one runs unattended and is flagged in the result.</p></div></div>
+      <div class="card feature"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="3.5"/><path d="M5 20a7 7 0 0 1 14 0"/></svg></div><div><h3>Human in the loop</h3><p>A person can take over the live session, including a headless one through a DevTools link, and their clicks become steps in the artifact.</p></div></div>
+      <div class="card feature"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/></svg></div><div><h3>Guardrails</h3><p>One allowlist and one risk classifier for both phases, and PII redacted from logs and evidence.</p></div></div>
+    </div>
+    <div class="card feature" style="margin-top:.9rem"><div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></svg></div><div><h3>Plain English, optional</h3><p>A local Llama proposes a capability and its arguments. A deterministic validator decides, and anything doubtful becomes a discovery. A wrong value is refused, never guessed.</p></div></div>
+  </section>
+
+  <section id="videos">
+    <div class="kicker">See it run</div>
+    <h2>Recordings.</h2>
+    <p class="sub">Discovery and human handoff need a model key and a debugging port, so they are shown as recordings rather than hosted.</p>
+    <div class="grid g2">
+      <div data-video="discovery"><div class="video"><div><svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15a1 1 0 0 0 1.5.86l12-7.5a1 1 0 0 0 0-1.72l-12-7.5A1 1 0 0 0 7 4.5z"/></svg><b>Discovery run</b>Coming soon</div></div></div>
+      <div data-video="replay"><div class="video"><div><svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15a1 1 0 0 0 1.5.86l12-7.5a1 1 0 0 0 0-1.72l-12-7.5A1 1 0 0 0 7 4.5z"/></svg><b>Replay with new values</b>Coming soon</div></div></div>
+      <div data-video="expiry"><div class="video"><div><svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15a1 1 0 0 0 1.5.86l12-7.5a1 1 0 0 0 0-1.72l-12-7.5A1 1 0 0 0 7 4.5z"/></svg><b>Session expires mid-transfer</b>Coming soon</div></div></div>
+      <div data-video="takeover"><div class="video"><div><svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15a1 1 0 0 0 1.5.86l12-7.5a1 1 0 0 0 0-1.72l-12-7.5A1 1 0 0 0 7 4.5z"/></svg><b>Human takeover</b>Coming soon</div></div></div>
+    </div>
+  </section>
+
+  <section id="limits">
+    <div class="kicker">Honest limits</div>
+    <h2>What this is not.</h2>
+    <div class="card">
+      <ul class="limits">
+        <li><strong>The target is a mock.</strong> A credit-union console I built, not a real core banking system.</li>
+        <li><strong>The hosted demo is replay only.</strong> Its plain-English tab needs a local Llama (Ollama), so it works when run on your own machine, not on the hosted copy.</li>
+        <li><strong>Guardrails have edges.</strong> The allowlist is checked on navigation and action types, not on every link click. The risk classifier reads button names only.</li>
+        <li><strong>Everything else</strong> is listed in sections 6 and 7 of the <a href="https://github.com/HetNagda20/TellerAI/blob/main/REPORT.md">write-up</a>.</li>
+      </ul>
+    </div>
+  </section>
+
+  <footer><span>Built by Het Nagda. Python, FastAPI, Playwright, Claude, Docker, Cloud Run.</span><a href="https://github.com/HetNagda20/TellerAI">github.com/HetNagda20/TellerAI</a></footer>
+</div>
+
+<script>
+  // Set DEPLOYED_DEMO_URL to the hosted demo (for example https://demo.yourdomain.com/demo) and fill in the video links.
+  const DEPLOYED_DEMO_URL = "";
+  const VIDEOS = { discovery: "", replay: "", expiry: "", takeover: "" };  // YouTube embed URLs
+
+  // Opened locally, the demo is the one on this machine (port 8000); anywhere else, the deployed URL.
+  // The demo server fills in the first value when it serves this page itself (then the demo is /demo on the same site).
+  const WITH_DEMO = "__SERVED_WITH_DEMO__" === "yes";
+  const LOCAL = ["localhost", "127.0.0.1"].includes(location.hostname);
+  const DEMO_URL = WITH_DEMO ? "/demo" : LOCAL ? "http://" + location.hostname + ":8000/demo" : DEPLOYED_DEMO_URL;
+
+  for (const link of [document.getElementById("demo-link"), document.getElementById("nav-demo")]) {
+    if (DEMO_URL) { link.href = DEMO_URL; link.removeAttribute("aria-disabled"); } else { link.setAttribute("aria-disabled", "true"); link.removeAttribute("href"); }
+  }
+  document.getElementById("demo-label").textContent = DEMO_URL ? "Try the live replay demo" : "Live demo: coming soon";
+  for (const slot of document.querySelectorAll("[data-video]")) {
+    const url = VIDEOS[slot.dataset.video];
+    if (!url) continue;
+    const frame = document.createElement("iframe");
+    frame.className = "video"; frame.src = url; frame.allowFullscreen = true; frame.loading = "lazy";
+    frame.title = slot.querySelector("b").textContent;
+    slot.replaceChildren(frame);
+  }
+
+  // Click the diagram to enlarge it; click again or press Esc to close.
+  const diagram = document.getElementById("diagram");
+  function closeOverlay() { document.querySelector(".overlay")?.remove(); }
+  function openOverlay() {
+    const svg = diagram.querySelector("svg");
+    if (!svg) return;
+    const overlay = document.createElement("div");
+    overlay.className = "overlay";
+    const box = document.createElement("div");
+    box.className = "box";
+    box.append(svg.cloneNode(true));
+    overlay.append(box);
+    overlay.addEventListener("click", closeOverlay);
+    document.body.append(overlay);
+  }
+  diagram.addEventListener("click", openOverlay);
+  diagram.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openOverlay(); } });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeOverlay(); });
+</script>
+<script type="module">
+  import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@10.9.1/dist/mermaid.esm.min.mjs";
+  mermaid.initialize({
+    startOnLoad: true, theme: "base",
+    themeVariables: {
+      background: "#12303c", primaryColor: "#173a47", primaryTextColor: "#f4fbfa", primaryBorderColor: "#5ea3a3",
+      lineColor: "#9bbcbc", secondaryColor: "#1f4d5a", tertiaryColor: "#0f1f2b", clusterBkg: "#0f1f2b", clusterBorder: "#1f4d5a",
+      edgeLabelBackground: "#0f1f2b", fontSize: "15px",
+    },
+  });
+</script>
+</body>
+</html>

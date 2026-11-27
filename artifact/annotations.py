@@ -80,22 +80,31 @@ _SESSION_EXPIRED = RecoverableCondition(
 
 # Commit verification: after an ambiguous failure at a risky step, ask the app whether this
 # attempt's write registered, by finding its X-Run-Id on the listing page.
+#
+# absence_is_authoritative=True is a claim about the mock app only, checked against mock_app/app.py and
+# mock_app/data.py: each write handler changes the in-memory store before it returns a response, in the same
+# request, with no queue or background job; the listing pages read that same store; and a request that failed
+# or was refused never writes afterwards. So "this attempt's id is not listed" means it did not commit and will
+# not. A real core system with posting queues or batch jobs breaks this, and its annotation must leave it False.
 _TRANSFER_COMMIT_VERIFICATION = CommitVerification(
     navigate_template="{base_url}/member/{primary_id}/transactions",
     detect=Checkpoint(kind=CheckpointKind.TEXT_CONTAINS, value="{run_id}"),
     description="Checks the sending member's transaction history for this attempt's run id in the Source column.",
+    absence_is_authoritative=True,
 )
 
 _SUBACCOUNT_COMMIT_VERIFICATION = CommitVerification(
     navigate_template="{base_url}/member/{primary_id}",
     detect=Checkpoint(kind=CheckpointKind.TEXT_CONTAINS, value="{run_id}"),
     description="Checks the member's sub-account list for this attempt's run id in the Source column.",
+    absence_is_authoritative=True,
 )
 
 _LOAN_COMMIT_VERIFICATION = CommitVerification(
     navigate_template="{base_url}/member/{primary_id}/loans",
     detect=Checkpoint(kind=CheckpointKind.TEXT_CONTAINS, value="{run_id}"),
     description="Checks the member's loan list for this attempt's run id in the Source column.",
+    absence_is_authoritative=True,
 )
 
 _ANNOTATIONS: dict[str, tuple[list[BusinessOutcomeSignature], list[RecoverableCondition], Optional[CommitVerification]]] = {

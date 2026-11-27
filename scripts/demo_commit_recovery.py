@@ -13,6 +13,7 @@ sys.path.insert(0, str(ROOT))
 from playwright.sync_api import sync_playwright  # noqa: E402
 
 from artifact.store import load_path  # noqa: E402
+from handoff.window import new_page, window_args  # noqa: E402
 from replay.executor import replay_artifact  # noqa: E402
 
 BASE = "http://127.0.0.1:8000"
@@ -57,8 +58,8 @@ def show_final_history():
     """Replay closes its browser when it ends, so open the sender's history for a few seconds: the Source column
     is the run-id trail the check reads."""
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(headless=False, slow_mo=SLOW_MO_MS)
-        page = browser.new_page()
+        browser = pw.chromium.launch(headless=False, slow_mo=SLOW_MO_MS, args=window_args())
+        page = new_page(browser)
         page.goto(f"{BASE}/member/10001/transactions")
         time.sleep(9)
         browser.close()

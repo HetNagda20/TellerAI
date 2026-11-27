@@ -1,0 +1,7 @@
+[tool.ruff]
+line-length = 140
+extend-exclude = ["brag-output"]
+
+[tool.ruff.lint]
+# Pyflakes only: unused imports and variables, undefined names, shadowed or redefined names. Style is not enforced.
+select = ["F"]

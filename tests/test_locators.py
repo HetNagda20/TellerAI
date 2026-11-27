@@ -24,7 +24,7 @@ from handoff.gesture import GestureController
 from replay.executor import replay_artifact
 from replay.locators import ResolutionError, resolve_target, resolve_text
 
-_INERT_ALLOWLIST = Allowlist(allowed_domains=["127.0.0.1"], allowed_path_prefixes=["/"], allowed_actions=["click", "fill", "select", "navigate", "read_text"])
+_INERT_ALLOWLIST = Allowlist(allowed_origins=["http://127.0.0.1"], allowed_path_prefixes=["/"], allowed_actions=["click", "fill", "select", "navigate", "read_text"])
 
 _TWO_IDENTICAL_SELECTS_HTML = """
 <table>

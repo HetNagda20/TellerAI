@@ -3,11 +3,12 @@ tab bar, and real business-error pages. Stands in for a no-API back-office app."
 
 import asyncio
 import logging
+import time
 from pathlib import Path
 from urllib.parse import quote
 
 from fastapi import FastAPI, Form, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
 from fastapi.templating import Jinja2Templates
 
 from logging_config import configure_logging
@@ -35,6 +36,7 @@ app = FastAPI(title="CU Servicing Console (mock)")
 # next matching write and it clears itself.
 _armed_test_failure: str | None = None
 _response_delay_ms = 0
+_SLOW_PAGE_S = 4  # how late the rest of the page arrives in the slow_page_after_commit scenario
 
 # Session expiry. A browser holds a cookie with the session epoch it was given; expiring bumps the epoch, so the
 # next request from that browser is sent to the sign-in page. A browser with no cookie is given a current session.
@@ -99,7 +101,7 @@ async def session_gate(request: Request, call_next):
     """Sends a browser whose session has expired to the sign-in page, and gives a browser with none a current one.
     Test-only triggers can expire sessions at one named point, before the request is served."""
     path = request.url.path
-    if path.startswith("/__test__") or path == "/login":
+    if path.startswith("/__test__") or path == "/login" or path == "/demo" or path.startswith("/demo/"):
         return await call_next(request)
     armed = _armed_test_failure
     if request.method == "POST" and (
@@ -567,6 +569,21 @@ def transfer_confirm(
     # other transfer. Only an explicit arm_failure call triggers it.
     if (failure := _injected_failure(request, "after")) is not None:
         return failure
+    if _armed_test_failure == "slow_page_after_commit":
+        # Test-only: the write has committed, the page starts with the same confirm form, and the rest of the
+        # document arrives late, so the browser's load event is late too. Clicking the button again writes again.
+        _consume_armed_test_failure()
+        head = templates.get_template("transfer_confirm.html").render(
+            request=request, member_id=member_id, member=member, from_account=from_account, to_member_id=to_member_id,
+            to_member=to_member, to_account=to_account, amount=amount, active_tab="transactions",
+        ).replace("</body>", "").replace("</html>", "")
+
+        def slow_page():
+            yield head
+            time.sleep(_SLOW_PAGE_S)
+            yield "</body></html>"
+
+        return StreamingResponse(slow_page(), media_type="text/html")
 
     return templates.TemplateResponse(
         request,

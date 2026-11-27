@@ -18,6 +18,10 @@ class FailureDetail(BaseModel):
     """What the page actually showed when the step failed: the last document response's HTTP
     status, the URL, and the first part of the visible text (redacted). "Element not found" alone
     hides the difference between a drifted UI and an app error page; this shows which it was."""
+    may_have_taken_effect: bool = False
+    """True when this attempt may have changed something in the app: a risky step was reached, the failing step's
+    click was already sent, or every step ran and only a checkpoint failed. Running it again is then not safe until
+    a person has checked. False is only as good as the steps' risk labels (a heuristic, see guardrails/policy.py)."""
 
 
 class StrategyLogEntry(BaseModel):

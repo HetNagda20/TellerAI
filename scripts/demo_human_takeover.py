@@ -5,7 +5,8 @@ browser window, click the link it could not find, and press Resume. Your click b
 artifact, which is then replayed on its own with different values.
 
 With --headless there is no window at all: the terminal prints a DevTools link instead, and you do the same
-steps in that page view from any Chromium-family browser on this computer.
+steps in that page view from any Chromium-family browser on this computer. Running this script is the opt-in:
+it always opens the loopback debugging port (no authentication) for its own browser, whatever REMOTE_DEBUGGING says.
 
 Needs the mock bank running (uvicorn mock_app.app:app --port 8000). Nothing is saved to artifacts/ or evidence/.
 """

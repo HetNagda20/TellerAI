@@ -1,0 +1,43 @@
+name: deploy demo to Cloud Run
+
+# Manual for now. Set the four repository variables below first (Settings > Secrets and variables > Actions > Variables).
+# Auth is Workload Identity Federation, so no long-lived Google key is stored in GitHub.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  PROJECT: ${{ vars.GCP_PROJECT_ID }}
+  REGION: ${{ vars.GCP_REGION }}
+  SERVICE: tellerai-demo
+  IMAGE: ${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.GCP_PROJECT_ID }}/tellerai/demo
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+      - uses: google-github-actions/setup-gcloud@v2
+      - run: gcloud auth configure-docker "${REGION}-docker.pkg.dev" --quiet
+      - run: docker build -t "${IMAGE}:${GITHUB_SHA}" .
+      - run: docker push "${IMAGE}:${GITHUB_SHA}"
+      # Port 8000 and a single instance are required: the demo's bank keeps its data in memory and runs one
+      # replay at a time. 2 GiB is for Chromium.
+      - uses: google-github-actions/deploy-cloudrun@v2
+        with:
+          service: ${{ env.SERVICE }}
+          region: ${{ env.REGION }}
+          image: ${{ env.IMAGE }}:${{ github.sha }}
+          # Cloud Run's front end appends the caller's address as the last X-Forwarded-For entry (an assumption from
+          # Google's docs, not checked against a live deployment here): trust exactly that one hop.
+          env_vars: HOME_URL=${{ vars.HOME_URL }},TRUSTED_PROXY_HOPS=1
+          flags: >-
+            --port=8000 --cpu=1 --memory=2Gi --cpu-boost --execution-environment=gen2 --no-cpu-throttling
+            --max-instances=1 --min-instances=0 --concurrency=20 --timeout=300 --allow-unauthenticated

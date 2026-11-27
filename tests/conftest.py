@@ -4,6 +4,7 @@ artifacts point at the test server, and evidence goes to a temp dir."""
 from __future__ import annotations
 
 import copy
+import json
 import socket
 import threading
 import time
@@ -13,6 +14,7 @@ import pytest
 import uvicorn
 
 import agent.loop
+import guardrails.allowlist
 import mock_app.app as mock_app_module
 import mock_app.data as mock_data
 import replay.executor
@@ -30,6 +32,21 @@ def _isolated_evidence_root(tmp_path, monkeypatch):
     monkeypatch.setattr(agent.loop, "EVIDENCE_ROOT", tmp_path)
     monkeypatch.setattr(replay.executor, "EVIDENCE_ROOT", tmp_path)
     yield
+
+
+@pytest.fixture(autouse=True)
+def _allowlist_includes_the_test_server(_server, tmp_path, monkeypatch):
+    """The real allowlist, plus the test server's origin (it runs on a free port, not 8000)."""
+    config = json.loads(guardrails.allowlist.CONFIG_PATH.read_text())
+    config["allowed_origins"].append(_server[0])
+    path = tmp_path / "allowlist.json"
+    path.write_text(json.dumps(config))
+    monkeypatch.setattr(guardrails.allowlist, "CONFIG_PATH", path)
+
+
+@pytest.fixture(autouse=True)
+def _isolated_failed_queue(tmp_path, monkeypatch):
+    monkeypatch.setenv("FAILED_QUEUE_PATH", str(tmp_path / "failed_requests.json"))
 
 
 @pytest.fixture(autouse=True)

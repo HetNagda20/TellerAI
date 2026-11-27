@@ -25,6 +25,7 @@ from guardrails.allowlist import Allowlist
 from guardrails.redact import redact_obj, redact_text, redact_value
 from handoff.gesture import GestureController
 from handoff.remote import free_loopback_port, launch_args, remote_debugging_enabled
+from handoff.window import new_page as new_window_page, window_args
 from handoff.session import HandoffSession, InterventionRequest, _CliOperator
 
 logger = logging.getLogger(__name__)
@@ -272,9 +273,9 @@ def run_discovery(
         # the window, e.g. a headless run, open the live page in DevTools when the run needs them.
         remote_port = free_loopback_port() if remote_debugging_enabled() else None
         browser = pw.chromium.launch(
-            headless=headless, slow_mo=150 if not headless else 0, args=launch_args(remote_port) if remote_port else []
+            headless=headless, slow_mo=150 if not headless else 0, args=[*window_args(), *(launch_args(remote_port) if remote_port else [])]
         )
-        page = browser.new_page()
+        page = new_window_page(browser)
         # Tags every request from this run so the app can tell discovery from replay. See
         # replay/executor.py for the other side.
         page.set_extra_http_headers({"X-Automation-Source": "discovery", "X-Run-Id": run_id})

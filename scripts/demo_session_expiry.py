@@ -74,7 +74,7 @@ def main() -> None:
     if result.failure:
         print(f"    failure                    = step {result.failure.step_index}: {result.failure.message[:140]}")
     after = transfers()
-    print(f"\ntransfers in the sender's history after: {after}  (this run added {after - before}; the answer should be exactly 1)")
+    print(f"\ntransfers in the sender's history after: {after}  (this run added {after - before}; expected: 1)")
 
 
 main()

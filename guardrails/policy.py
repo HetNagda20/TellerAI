@@ -1,5 +1,9 @@
-"""Risk classification. Clicks matching an irreversible verb are `confirm`, navigation off the
-allowlist is `blocked`, the rest is `safe`. Patterns name the commit action, not just the domain."""
+"""Risk classification, by keyword. A click whose control name matches one of the patterns below is `confirm`,
+navigation off the allowlist is `blocked`, everything else is `safe`.
+
+This is a heuristic and it can miss a write (a commit button named "Proceed" or "OK" is `safe`). It is not the
+safety boundary: the reviewer who approves an artifact is responsible for reading every step's risk, which
+`cli.py approve` lists, and correcting a step the heuristic missed before approving."""
 
 from __future__ import annotations
 
@@ -11,6 +15,7 @@ _RISKY_CLICK_PATTERNS = [
     r"\bdelete\b",
     r"\bclose account\b",
     r"\bwithdraw funds\b",
+    r"\bsave\b",              # "Save Changes" writes the member's address
 ]
 _RISKY_RE = re.compile("|".join(_RISKY_CLICK_PATTERNS), re.IGNORECASE)
 

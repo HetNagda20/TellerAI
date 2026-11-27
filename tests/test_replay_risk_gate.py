@@ -69,3 +69,28 @@ def test_approved_artifact_runs_unattended_and_flags_the_risky_step(base_url):
     assert result.escalations == []
     assert result.unattended_risky_steps == [RISKY_STEP]
     assert _balances() == (pytest.approx(812.44 - 5), pytest.approx(2210.77 + 5))
+
+
+def test_the_address_save_is_risky_and_approval_shows_every_step_with_its_risk(tmp_path):
+    """The keyword heuristic once missed "Save Changes", so the address write ran ungated even as a draft. The
+    stored artifact is corrected, and approval lists every step so a reviewer can catch the next miss."""
+    import shutil
+
+    from typer.testing import CliRunner
+
+    import cli
+    from artifact.store import ARTIFACTS_DIR, load_path
+    from guardrails.policy import classify_click
+
+    assert classify_click("Save Changes") == "confirm"
+    source = f"{ARTIFACTS_DIR}/update-member-address@1.0.0.json"
+    artifact = load_path(source)
+    assert [s.index for s in artifact.steps if s.risk == "confirm"] == [7] and artifact.overall_risk == "confirm"
+
+    copy = tmp_path / "update-member-address@1.0.0.json"
+    shutil.copy(source, copy)
+    out = CliRunner().invoke(cli.app, ["approve", "--artifact-path", str(copy), "--yes"]).output
+    for step in artifact.steps:
+        assert f"step {step.index:>2} {step.risk:<7} [{step.action.value}]" in out
+    assert 'confirm [click] button "Save Changes"' in out
+    assert load_path(str(copy)).status == ArtifactStatus.APPROVED and load_path(source).status == ArtifactStatus.DRAFT

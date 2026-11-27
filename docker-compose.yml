@@ -1,0 +1,13 @@
+# Runs the hosted demo locally: docker compose up --build, then open http://localhost:8000/demo
+services:
+  demo:
+    build: .
+    ports:
+      - "8000:8000"
+    shm_size: "1gb"  # Chromium needs more than Docker's 64 MB default
+    mem_limit: 2g
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3

@@ -343,7 +343,7 @@
       "value_template": null,
       "extract_as": null,
       "checkpoint": null,
-      "risk": "safe",
+      "risk": "confirm",
       "source": "llm"
     },
     {
@@ -402,7 +402,7 @@
   "business_outcomes": [],
   "recoverable_conditions": [],
   "commit_verification": null,
-  "overall_risk": "safe",
+  "overall_risk": "confirm",
   "created_from_run_id": "discovery_20260930T170943Z",
   "created_at": "2026-09-30T17:10:08.883725Z"
 }

@@ -272,7 +272,7 @@ def _where_to_look(request: InterventionRequest, headless: bool, port: Optional[
             "  The banner on that page has the buttons; you can also answer here.",
         ]
     if headless and not request.remote_link:
-        lines += [f"URL:     {request.current_url}", "No browser window is open and remote debugging is off (headless run): answer here."]
+        lines += [f"URL:     {request.current_url}", "No browser window is open and remote debugging is off (headless run; REMOTE_DEBUGGING=on opens a loopback DevTools link): answer here."]
     return lines + [page]
 
 

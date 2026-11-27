@@ -20,7 +20,7 @@ from tests.conftest import ledger, load_capability, member
 TRANSFER = {"from_member_id": "10001", "from_account_type": "checking", "to_member_id": "20001", "to_account_type": "checking", "amount": "5"}
 SUBACCOUNT = {"member_id": "20001", "account_type": "Savings", "initial_deposit": "50"}  # 20001 hits the session interstitial
 
-_INERT_ALLOWLIST = Allowlist(allowed_domains=["127.0.0.1"], allowed_path_prefixes=["/"], allowed_actions=["click", "fill", "select", "navigate", "read_text"])
+_INERT_ALLOWLIST = Allowlist(allowed_origins=["http://127.0.0.1"], allowed_path_prefixes=["/"], allowed_actions=["click", "fill", "select", "navigate", "read_text"])
 
 
 def _css(css: str) -> Target:
@@ -88,10 +88,51 @@ def test_transient_timeout_retries_once_then_fails_structured(monkeypatch):
     assert exhausted.ok is False and "Exhausted" in exhausted.message and "timeout" in exhausted.message.lower()
 
 
-# -- an expired session: sign back in, and never move money twice ------------------------------------
+def _with_step_risk(artifact, index: int, risk: str):
+    steps = [s.model_copy(update={"risk": risk}) if s.index == index else s for s in artifact.steps]
+    return artifact.model_copy(update={"steps": steps})
 
 
-def test_an_expired_session_is_signed_back_in_and_money_never_moves_twice(base_url, monkeypatch):
+def test_a_click_that_was_sent_is_never_repeated_by_replay_even_when_its_page_loads_late(base_url):
+    """The confirm click is sent, the write commits, and the page that comes back still shows the button while
+    the rest of it loads late. Replay must not click again, whatever the step's risk label says. Counted in the
+    app's own ledger: one transfer is two rows, one per member."""
+    artifact = load_capability("transfer-funds", "1.0.0", base_url)
+
+    _arm(base_url, "slow_page_after_commit")
+    labelled_risky = replay_artifact(artifact, TRANSFER, headless=True)
+    assert len(ledger("10001") + ledger("20001")) == 2
+    assert labelled_risky.kind == "success" and labelled_risky.recovered_via_commit_verification is True
+
+    # The same click under a "safe" label (the heuristic can miss a write): still sent once, and a loud failure.
+    _arm(base_url, "slow_page_after_commit")
+    labelled_safe = replay_artifact(_with_step_risk(artifact, 11, "safe"), TRANSFER, headless=True)
+    assert len(ledger("10001") + ledger("20001")) == 4
+    assert labelled_safe.kind == "hard_failure" and "not repeated" in labelled_safe.failure.message
+
+
+def test_a_human_resume_does_not_repeat_a_click_that_was_already_sent(base_url):
+    """The human says "fixed it, carry on". The step whose click was sent is still not sent again."""
+    artifact = _with_step_risk(load_capability("transfer-funds", "1.0.0", base_url), 11, "safe")
+    operators: list[_Operator] = []
+
+    def factory(page):
+        operators.append(_Operator(page, resume=True))
+        return operators[-1]
+
+    _arm(base_url, "slow_page_after_commit")
+    result = replay_artifact(artifact, TRANSFER, headless=True, escalate_on_failure=True, operator_factory=factory)
+
+    assert len(ledger("10001") + ledger("20001")) == 2
+    assert [r.reason for r in operators[0].requests] == ["replay_hard_failure"]
+    assert "will not send it again" in operators[0].requests[0].message
+    assert result.kind == "hard_failure" and "not repeated" in result.failure.message
+
+
+# -- an expired session: sign back in; the ledger is checked after each case -------------------------
+
+
+def test_an_expired_session_is_signed_back_in_and_each_case_leaves_one_transfer_in_the_ledger(base_url, monkeypatch):
     monkeypatch.setenv("CONSOLE_USERNAME", "teller")
     monkeypatch.setenv("CONSOLE_PASSWORD", "teller-demo-pass")
     artifact = load_capability("transfer-funds", "1.0.0", base_url)
@@ -260,7 +301,7 @@ def test_post_commit_failure_is_recovered_through_the_run_id_for_every_write_cap
         assert result.kind == "success" and result.recovered_via_commit_verification is True, capability
         assert result.commit_attempts == 1 and "confirmation_number" not in result.outputs, capability  # never invent an output
 
-    assert member("10001")["checking_balance"] == pytest.approx(812.44 - 5)  # exactly one transfer
+    assert member("10001")["checking_balance"] == pytest.approx(812.44 - 5)  # one transfer in the ledger
     assert [r["run_id"][-3:] for r in mock_data.SUBACCOUNTS["10001"]] == ["-a1"]  # one sub-account, stamped with attempt 1
     assert [l["run_id"][-3:] for l in mock_data.LOANS["10001"]] == ["-a1"]
 
@@ -281,7 +322,7 @@ def test_post_commit_failure_is_recovered_through_the_run_id_for_every_write_cap
     assert member("10001")["checking_balance"] == pytest.approx(812.44 - 10)  # two transfers in this test, one per run
 
 
-def test_a_verified_non_commit_is_retried_once_and_lands_exactly_once_and_a_second_failure_reaches_a_human(base_url, monkeypatch):
+def test_an_authoritative_not_found_is_retried_once_and_a_second_failure_reaches_a_human(base_url, monkeypatch):
     monkeypatch.setattr(replay_executor, "_COMMIT_SETTLE_MS", 50)
     artifact = load_capability("transfer-funds", "1.0.0", base_url)
 
@@ -358,3 +399,24 @@ def test_when_the_commit_check_itself_cannot_run_replay_never_guesses(base_url):
     assert says_committed.kind == "success" and says_committed.recovered_via_commit_verification is True
     assert says_not_committed.kind == "hard_failure" and "human confirmed" in says_not_committed.failure.message.lower()
     assert member("10001")["checking_balance"] == pytest.approx(812.44 - 15)  # three commits happened, none repeated
+
+
+def test_without_an_authoritative_check_not_found_is_unknown_and_never_retried(base_url, monkeypatch):
+    """The confirm answers 503 before writing, so nothing committed. But the check is not declared authoritative
+    (the default), so "not found" could still be a write that appears later: no automatic re-run, a loud stop
+    without an approver, an inconclusive escalation with one."""
+    monkeypatch.setattr(replay_executor, "_COMMIT_SETTLE_MS", 50)
+    artifact = load_capability("transfer-funds", "1.0.0", base_url)
+    unproven = artifact.commit_verification.model_copy(update={"absence_is_authoritative": False})
+    artifact = artifact.model_copy(update={"commit_verification": unproven})
+    assert type(unproven)(navigate_template="x", detect=unproven.detect, description="x").absence_is_authoritative is False
+
+    _arm(base_url, "pre_commit_response_failure")
+    unattended = replay_artifact(artifact, TRANSFER, headless=True)
+    _arm(base_url, "pre_commit_response_failure")
+    asked = replay_artifact(artifact, TRANSFER, headless=True, escalate_on_failure=True, operator_factory=lambda page: _Operator(page, resume=False))
+
+    assert unattended.kind == "hard_failure" and unattended.commit_attempts == 1
+    assert "not declared authoritative" in unattended.failure.message and "do not retry" in unattended.failure.message.lower()
+    assert asked.commit_attempts == 1 and [e.reason for e in asked.escalations] == ["commit_verification_inconclusive"]
+    assert ledger("10001") == [] and ledger("20001") == []  # nothing was written, and nothing was re-sent

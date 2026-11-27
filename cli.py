@@ -17,14 +17,15 @@ from logging_config import configure_logging
 
 configure_logging()
 
+import failed_queue
 from agent.loop import run_discovery
 from artifact.annotations import annotations_for, check_annotation_placeholders
 from artifact.recorder import record_artifact
 from artifact.schema import ArtifactStatus, TargetApp
 from artifact.store import load_path, save
 from replay.executor import replay_artifact
-from artifact.grounding import match_option
 from router.catalog import build_catalog
+from router.inputs import check_inputs
 from router.router import route
 
 logger = logging.getLogger(__name__)
@@ -65,6 +66,19 @@ def _attach_annotations(artifact, capability_id: str) -> None:
         raise typer.Exit(code=1)
 
 
+def _queue_replay(result, artifact_path, params: dict[str, str]) -> None:
+    entry = failed_queue.add_replay_failure(result, str(artifact_path), params)
+    if entry is not None:
+        typer.echo(f"Queued as failed request {entry.id}: see `cli.py queue show {entry.id}`.", err=True)
+
+
+def _queue_discovery(result) -> None:
+    entry = failed_queue.add_discovery_failure(
+        result.goal, result.target_url, result.run_id, result.outcome, result.summary, result.evidence_dir
+    )
+    typer.echo(f"Queued as failed request {entry.id}: see `cli.py queue show {entry.id}`.", err=True)
+
+
 def _slugify(goal: str) -> str:
     """Makes a best-effort capability_id from a goal when the operator gave no name."""
     words = [w for w in re.findall(r"[a-zA-Z]+", goal.lower()) if w not in _SLUG_STOPWORDS]
@@ -102,6 +116,7 @@ def task(
         result = replay_artifact(artifact, decision.params, headless=headless, escalate_on_failure=escalate_on_failure)
         typer.echo(json.dumps(result.model_dump(), indent=2, default=str))
         if result.kind == "hard_failure":
+            _queue_replay(result, decision.artifact_path, decision.params)
             raise typer.Exit(code=1)
         return
 
@@ -113,6 +128,7 @@ def task(
     typer.echo(f"Summary: {result.summary}")
     typer.echo(f"Evidence: {result.evidence_dir}")
     if not result.success:
+        _queue_discovery(result)
         raise typer.Exit(code=1)
 
     capability_id = _slugify(goal)
@@ -158,6 +174,7 @@ def run(
     typer.echo(f"Evidence: {result.evidence_dir}")
 
     if not result.success:
+        _queue_discovery(result)
         raise typer.Exit(code=1)
 
     target_app = TargetApp(app_id=app_id, base_url=target_url.rstrip("/"), entry_path="/")
@@ -182,6 +199,7 @@ def replay(
     result = replay_artifact(artifact, params, headless=headless, escalate_on_failure=escalate_on_failure, slow_mo_ms=slow_mo_ms)
     typer.echo(json.dumps(result.model_dump(), indent=2, default=str))
     if result.kind == "hard_failure":
+        _queue_replay(result, artifact_path, params)
         raise typer.Exit(code=1)
 
 
@@ -218,25 +236,9 @@ def invoke(
         known = ", ".join(e.capability_id for e in build_catalog(target)) or "none"
         typer.echo(f"No saved capability {capability!r} for this target. Known: {known}.", err=True)
         raise typer.Exit(code=2)
-    params = _parse_params(param)
-    declared = {i.name: i for i in entry.inputs}
-    problems = [f"missing --param {n}=..." for n in declared if n not in params]
-    problems += [f"unknown input {n!r}" for n in params if n not in declared]
-    problems += [
-        f"{n} must be a number, got {v!r}"
-        for n, v in params.items()
-        if n in declared and declared[n].type == "number" and not re.fullmatch(r"-?[\d,]*\.?\d+", v.replace("$", "").replace("%", "").strip())
-    ]
-    for n, v in list(params.items()):
-        choices = declared[n].allowed_values if n in declared else None
-        if choices:
-            option, kind = match_option(v, choices)
-            if option is None:
-                problems.append(f"{n} = {v!r} is not one of {choices}")
-            else:
-                if kind == "near":
-                    typer.echo(f"Reading {n} = {v!r} as {option!r}.")
-                params[n] = option  # the page's own spelling
+    params, problems, notes = check_inputs(entry, _parse_params(param))
+    for note in notes:
+        typer.echo(note)
     if problems:
         typer.echo(f"Cannot run {capability}: " + "; ".join(problems) + ". See `capabilities`.", err=True)
         raise typer.Exit(code=2)
@@ -249,7 +251,20 @@ def invoke(
     result = replay_artifact(load_path(entry.path), params, headless=headless, escalate_on_failure=escalate_on_failure, slow_mo_ms=slow_mo_ms)
     typer.echo(json.dumps(result.model_dump(), indent=2, default=str))
     if result.kind == "hard_failure":
+        _queue_replay(result, entry.path, params)
         raise typer.Exit(code=1)
+
+
+def _control(step) -> str:
+    """What a reviewer recognizes a step by: the control's role and name, or the URL for a navigate."""
+    if step.action.value == "navigate":
+        return step.value_template or ""
+    for c in step.target.candidates if step.target else []:
+        if c.strategy.value == "role_name":
+            return f'{c.value.get("role")} "{c.value.get("name")}"'
+        if c.strategy.value == "text":
+            return f'"{c.value.get("text")}"'
+    return "(no name)"
 
 
 @app.command()
@@ -265,8 +280,11 @@ def approve(
     typer.echo(f"Description: {artifact.description}")
     typer.echo(f"Inputs: {', '.join(i.name for i in artifact.inputs) or 'none'}")
     typer.echo(f"Risky/irreversible steps that will run unattended once approved: {len(risky)}")
-    for s in risky:
-        typer.echo(f"  step {s.index} [{s.action.value}]: {s.description}")
+    # Every step, not only the flagged ones: the risk label comes from a keyword heuristic that can miss a write,
+    # so the reviewer checks each one. To correct a label, edit that step's "risk" in the file before approving.
+    typer.echo("All steps (risk, action, control or value, description):")
+    for s in artifact.steps:
+        typer.echo(f"  step {s.index:>2} {s.risk:<7} [{s.action.value}] {_control(s)}: {s.description}")
     if artifact.status == ArtifactStatus.APPROVED:
         typer.echo("Already approved.")
         return
@@ -279,6 +297,97 @@ def approve(
     path.write_text(artifact.model_dump_json(indent=2))
     logger.info("artifact approved path=%s", path)
     typer.echo(f"Approved: {path}")
+
+
+queue_app = typer.Typer(add_completion=False, help="The failed-request queue: list, inspect, verify, retry, close.")
+app.add_typer(queue_app, name="queue")
+
+
+def _entry_or_exit(entry_id: str) -> failed_queue.Entry:
+    try:
+        return failed_queue.get(entry_id)
+    except KeyError as e:
+        typer.echo(str(e.args[0]), err=True)
+        raise typer.Exit(code=2)
+
+
+@queue_app.command("list")
+def queue_list(status: str = typer.Option("open", help="open (pending and verified), pending, verified, resolved, dismissed, or all.")):
+    """Failed requests, oldest first."""
+    wanted = failed_queue.OPEN if status == "open" else None if status == "all" else (status,)
+    entries = [e for e in failed_queue.load() if wanted is None or e.status in wanted]
+    if not entries:
+        typer.echo(f"No {status} entries.")
+        return
+    for e in entries:
+        what = f"{e.capability_id}@{e.version}" if e.kind == "replay" else f"discovery: {e.goal[:60]}"
+        caution = "  MAY HAVE TAKEN EFFECT" if e.may_have_taken_effect and not e.confirmed_not_committed else ""
+        typer.echo(f"{e.id}  {e.status:<9} {e.created_at}  {what}  step {e.failed_step} [{e.failed_action}]{caution}")
+
+
+@queue_app.command("show")
+def queue_show(entry_id: str = typer.Argument(..., help="Entry id (or a unique prefix).")):
+    """One entry in full: inputs, the failure, what the page showed, evidence, and its history."""
+    typer.echo(_entry_or_exit(entry_id).model_dump_json(indent=2))
+
+
+@queue_app.command("verify")
+def queue_verify(
+    entry_id: str = typer.Argument(...),
+    note: str = typer.Option(..., help="What you checked, for the record."),
+    did_not_commit: bool = typer.Option(False, help="You checked the application and the failed attempt changed nothing."),
+):
+    """Records that a person looked at this failure. Only --did-not-commit unlocks a retry of an entry that may have taken effect."""
+    _entry_or_exit(entry_id)
+    entry = failed_queue.verify(entry_id, note, did_not_commit)
+    typer.echo(f"{entry.id} verified.")
+
+
+@queue_app.command("retry")
+def queue_retry(
+    entry_id: str = typer.Argument(...),
+    param: list[str] = typer.Option([], help="name=value, to supply a redacted value or change one; repeatable."),
+    headless: bool = typer.Option(True),
+    escalate_on_failure: bool = typer.Option(False),
+):
+    """Runs a queued replay again, once, with its stored inputs. Refused while the failed attempt may have taken effect."""
+    entry = _entry_or_exit(entry_id)
+    overrides = _parse_params(param)
+    problems = failed_queue.retry_problems(entry, overrides)
+    if problems:
+        typer.echo("Not retried: " + "; ".join(problems) + ".", err=True)
+        raise typer.Exit(code=2)
+    artifact = load_path(entry.artifact_path)
+    result = replay_artifact(artifact, {**entry.params, **overrides}, headless=headless, escalate_on_failure=escalate_on_failure)
+    entry = failed_queue.record_retry(entry, result)
+    typer.echo(f"Retry ended as {result.kind}; {entry.id} is now {entry.status}.")
+    if result.kind == "hard_failure":
+        typer.echo(f"  step {result.failure.step_index}: {result.failure.message}")
+        raise typer.Exit(code=1)
+
+
+@queue_app.command("resolve")
+def queue_resolve(entry_id: str = typer.Argument(...), note: str = typer.Option(..., help="How it was handled.")):
+    """Closes an entry that was handled some other way (by hand in the application, say)."""
+    _entry_or_exit(entry_id)
+    typer.echo(f"{failed_queue.close(entry_id, 'resolved', note).id} resolved.")
+
+
+@queue_app.command("dismiss")
+def queue_dismiss(entry_id: str = typer.Argument(...), note: str = typer.Option(..., help="Why nothing needs doing.")):
+    """Closes an entry that needs no action. It stays in the file, with its history."""
+    _entry_or_exit(entry_id)
+    typer.echo(f"{failed_queue.close(entry_id, 'dismissed', note).id} dismissed.")
+
+
+@queue_app.command("remove")
+def queue_remove(entry_id: str = typer.Argument(...), yes: bool = typer.Option(False, help="Skip the confirmation.")):
+    """Deletes an entry and its history from the queue file. This cannot be undone; dismiss keeps the record."""
+    entry = _entry_or_exit(entry_id)
+    if not yes:
+        typer.confirm(f"Permanently delete {entry.id} ({entry.status}) and its history?", abort=True)
+    failed_queue.remove(entry.id)
+    typer.echo(f"{entry.id} removed.")
 
 
 if __name__ == "__main__":

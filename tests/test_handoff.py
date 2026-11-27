@@ -20,7 +20,7 @@ from artifact.recorder import record_artifact
 from artifact.schema import ActionType, ArtifactStatus, TargetApp
 from guardrails.allowlist import Allowlist
 from handoff.gesture import GestureController
-from handoff.remote import devtools_link, free_loopback_port, launch_args
+from handoff.remote import devtools_link, free_loopback_port, launch_args, remote_debugging_enabled
 from handoff.session import HandoffSession, InterventionRequest, SessionState, _CliOperator
 from replay.executor import replay_artifact
 from tests.conftest import member
@@ -336,3 +336,15 @@ def test_scripted_discovery_with_a_human_taught_step_records_an_artifact_that_re
     assert replayed.kind == "success", replayed.failure  # a failure says which step and what the page showed
     assert replayed.outputs["confirmation_number"] != confirmation
     assert member("12345")["savings_balance"] == pytest.approx(1562.00 - 40)
+
+
+def test_remote_debugging_is_off_unless_asked_for(monkeypatch):
+    """The debugging port has no authentication, so no run opens it unless REMOTE_DEBUGGING says so."""
+    monkeypatch.delenv("REMOTE_DEBUGGING", raising=False)
+    assert remote_debugging_enabled() is False
+    for value in ("off", "0", "", "maybe"):
+        monkeypatch.setenv("REMOTE_DEBUGGING", value)
+        assert remote_debugging_enabled() is False, value
+    for value in ("on", "1", "true", "YES"):
+        monkeypatch.setenv("REMOTE_DEBUGGING", value)
+        assert remote_debugging_enabled() is True, value
